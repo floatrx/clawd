@@ -21,7 +21,8 @@ function requireFirst(paths) {
   throw new Error("Orca module not found: " + paths.join(" | "));
 }
 const { RuntimeClient } = requireFirst(["/cli/runtime/client.js", "/cli/runtime-client.js"]);
-const { getDefaultUserDataPath } = requireFirst(["/cli/runtime/metadata.js", "/cli/runtime-client.js"]);
+const { getDefaultUserDataPath } = requireFirst(["/cli/runtime/profile/metadata.js", "/cli/runtime/metadata.js",
+  "/cli/runtime-client.js"]);
 
 const [mode, worktreeId, tabId, leafId] = process.argv.slice(2);
 

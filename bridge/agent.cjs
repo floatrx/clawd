@@ -9,9 +9,8 @@
 //
 // history → {"message": <newest assistant text>, "working": bool, "fence": n, "question"?: {…}} — `question` is
 //           the newest pending question the user can act on (an AskUserQuestion), as Orca's renderer finds it.
-// say     → {"sent": true, "dispatch": "pending"|…} — the message is built and fingerprinted by Orca's own
-//           structuredAgentSessionSendBody / structuredAgentSessionMessageSendMutation, fenced at the
-//           session's current runtime fence.
+// say     → {"sent": true, "dispatch": <agent.send status>} — Orca's `agent.send` RPC (the `orca agent send`
+//           path): the server builds the message; a busy chat queues it behind the running turn.
 // answer  → {"answered": true} — stdin {"itemId", "revision", "optionId"}; agentSession.respondToQuestion with
 //           the envelope Orca's renderer builds (fingerprint method "agentSession.respondTo:question").
 // context → {"used", "window", "percentage", "model"} — the latest turn's contextUsage (the knob's Context app).
@@ -33,11 +32,14 @@ function requireFirst(paths) {
 // Orca 1.4.259 (2026-11-14) split cli/runtime-client.js into cli/runtime/{client,metadata}.js: every send failed
 // with "exit 1" (MODULE_NOT_FOUND) until this looked in both places.
 const { RuntimeClient } = requireFirst(["/cli/runtime/client.js", "/cli/runtime-client.js"]);
-const { getDefaultUserDataPath } = requireFirst(["/cli/runtime/metadata.js", "/cli/runtime-client.js"]);
-const send = requireFirst(["/shared/agent-session/requests/structured-agent-session-send-mutation.js",
-  "/shared/structured-agent-session-send-mutation.js"]);
-const mutation = requireFirst(["/shared/agent-session/lifecycle/structured-agent-session-mutation.js",
-  "/shared/structured-agent-session-mutation.js"]);
+const { getDefaultUserDataPath } = requireFirst(["/cli/runtime/profile/metadata.js", "/cli/runtime/metadata.js",
+  "/cli/runtime-client.js"]);
+// Orca 1.4.299 (2026-12-08) moved metadata to cli/runtime/profile/ and the mutation helpers to
+// shared/agent-session/lifecycle/operations/, and dropped the send-mutation helpers from out/: every say failed
+// with "exit 1" again. `say` now goes through `agent.send`, the RPC `orca agent send` uses (the server builds
+// the mutation), so it no longer depends on those internals.
+const mutation = requireFirst(["/shared/agent-session/lifecycle/operations/structured-agent-session-mutation.js",
+  "/shared/agent-session/lifecycle/structured-agent-session-mutation.js", "/shared/structured-agent-session-mutation.js"]);
 const { randomBytes } = require("node:crypto");
 
 const [mode, sessionId] = process.argv.slice(2);
@@ -176,19 +178,10 @@ function readStdin() {
   if (mode === "say") {
     const text = (await readStdin()).trim();
     if (!text) throw new Error("empty text");
-    const page = await tail(client);
-    const mutation = send.structuredAgentSessionMessageSendMutation({
-      sessionId,
-      // Orca's ledger wants `<13-digit ms timestamp>-<32 hex>` (AGENT_SESSION_OPERATION_ID_PATTERN).
-      clientOperationId: `${Date.now()}-${randomBytes(16).toString("hex")}`,
-      expectedRuntimeFence: page.fence ?? null,
-      body: send.structuredAgentSessionSendBody(text, []),
-    });
-    const answer = (await client.call("agentSession.send", mutation)).result;
-    if (!answer || answer.ok !== true) {
-      throw new Error(answer?.refusal?.details?.reason || answer?.refusal?.code || "send refused");
-    }
-    process.stdout.write(JSON.stringify({ sent: true, dispatch: answer.value?.submission?.dispatchState ?? null }) + "\n");
+    // A busy chat queues it behind the running turn, as a person's message would (`orca agent send` without --now).
+    const answer = (await client.call("agent.send", { id: "orca_session_id:" + sessionId, text })).result;
+    if (!answer || answer.status === "refused") throw new Error(answer?.message || answer?.code || "send refused");
+    process.stdout.write(JSON.stringify({ sent: true, dispatch: answer.status ?? null }) + "\n");
     return;
   }
   throw new Error(`unknown mode "${mode}": use history, context, stop, say or answer`);
