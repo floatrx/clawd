@@ -3,7 +3,7 @@
 // the actions along the bottom: the crown picks one, a tap does it. Stats shows his age and how he grew; a dead
 // Clawd leaves a tombstone, and a tap lays a new egg.
 // Catch (catch.cpp) is his own game; a hold strokes him (hearts, a purr of vibration, joy).
-//   crown: pick an action · tap: do it · hold: stroke him · swipe down: the hub
+//   crown / swipe left-right: pick an action · tap: do it · hold: stroke him · swipe down: the hub
 #include "deck.h"
 
 #define PW 10
@@ -306,6 +306,15 @@ void pet_app_tick()
   if (now - last_paint >= 1000) last_paint = now, paint();
 }
 
+// A swipe moves the carousel like the crown (user, 2026-12-08: the egg showed two pages, a swipe did not switch them):
+// left brings the next action in from the right, right the previous one. Overlays and Catch keep the swipe.
+static void swipe(lv_dir_t dir)
+{
+  if (catch_active() || setup_open || stats_open) return;
+  if (dir == LV_DIR_LEFT) turn(1);
+  else if (dir == LV_DIR_RIGHT) turn(-1);
+}
+
 static String subtitle() { return need_text(); }
 
 static void show()
@@ -432,4 +441,4 @@ void pet_app_create()
   lv_obj_center(stats_label);
 }
 
-const App app_pet = {"Clawd", LV_SYMBOL_HOME, 0xD97757, show, hide, subtitle, turn, tap, hold, nullptr};
+const App app_pet = {"Clawd", LV_SYMBOL_HOME, 0xD97757, show, hide, subtitle, turn, tap, hold, swipe};
