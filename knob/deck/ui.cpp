@@ -255,7 +255,7 @@ static void render()
 {
   int n = worktrees.size();
   int attention = 0, working = 0, done = 0;
-  for (const Worktree &w : all_worktrees) {  // the summary counts every agent, as Apex
+  for (const Worktree &w : worktrees) {  // the summary counts what the list shows: hidden worktrees stay out (user, 2026-12-08)
     for (const Agent &a : w.agents) {
       if (a.bucket == "attention") attention++;
       else if (a.bucket == "working") working++;
@@ -505,7 +505,9 @@ void ui_after_send(const String &agent_id, const String &sent)
 std::vector<Agent> deck_all_agents()
 {
   std::vector<Agent> out;
-  for (const Worktree &w : all_worktrees) out.insert(out.end(), w.agents.begin(), w.agents.end());
+  // The visible worktrees only: the hub's ring, badges and the saver match the list in Claude, Hide inactive /
+  // Hide completed included (user, 2026-12-08: the ring showed 10 done bars, the list inside 4).
+  for (const Worktree &w : worktrees) out.insert(out.end(), w.agents.begin(), w.agents.end());
   return out;
 }
 
@@ -774,7 +776,7 @@ String claude_limits(bool with_reset)
 static String deck_subtitle()
 {
   int attention = 0, working = 0, done = 0;
-  for (const Worktree &w : all_worktrees) {
+  for (const Worktree &w : worktrees) {
     for (const Agent &a : w.agents) {
       if (a.bucket == "attention") attention++;
       else if (a.bucket == "working") working++;
