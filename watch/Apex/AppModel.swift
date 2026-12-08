@@ -103,7 +103,7 @@ final class AppModel: ObservableObject {
     /// The event that called while the wrist was down — a "needs you" beats a "done", else the latest: the
     /// wrist raise turns the knob to its agent.
     private var caller: BridgeEvent?
-    /// The bridge's full list, before `hideInactive` and `hideCompletedAfter` — the summary counts every agent.
+    /// The bridge's full list, before `hideInactive` and `hideCompletedAfter` (re-filtered when a setting changes).
     @Published private(set) var allWorktrees: [Worktree] = []
     private var cursor = EventCursor()
     private var selectedId: String?

@@ -364,7 +364,7 @@ private struct CentreStack: View {
     private var summary: String {
         if let banner = model.banner { return banner }
         if model.connection != .online { return model.connectionLabel }
-        return Centre.summary(model.allWorktrees)
+        return Centre.summary(model.worktrees)  // the visible list: hidden worktrees stay out (user, 2026-12-08)
     }
 
     private var summaryColor: Color {
