@@ -34,6 +34,8 @@ static bool mic_open()
       .gpio_cfg = {.clk = MIC_CLK, .din = MIC_DATA, .invert_flags = {.clk_inv = false}},
   };
   if (i2s_channel_init_pdm_rx_mode(rx, &cfg) != ESP_OK) {
+    Serial.printf("mic: no DMA memory · dma free %u, largest %u · internal free %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     i2s_del_channel(rx);
     rx = nullptr;
     return false;
@@ -169,7 +171,12 @@ static void spectrum(const int16_t *pcm)
     bands[b] = fmaxf(0, fminf(1, (db + 62) / 50));
   }
 }
+// One dictation task for the whole boot, its stack in PSRAM, woken per dictation (2026-12-08): a fresh 8 KB task in
+// internal RAM failed to start once the heap was down to ~30 KB, fragmented — the screen jumped to TRANSCRIBING,
+// "no answer from the Mac" 30 s later, and `dictating` stayed set, so every later hold said "the microphone is busy".
+// The task does no flash writes, so a PSRAM stack is safe; it never deletes itself (a caps task cannot, on older IDF).
 static TaskHandle_t dictate_handle = nullptr;
+static volatile bool dictate_running = false;  // a session is in the task: recording, then ending the stream
 
 // IMA ADPCM (the classic DVI table): 16-bit samples → 4-bit codes, two per byte, low nibble first.
 static const int16_t STEPS[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
@@ -199,7 +206,7 @@ struct Adpcm {
   }
 };
 
-static void dictate_task(void *)
+static void dictate_session()
 {
   static int16_t block[BLOCK];
   static uint8_t packed[BLOCK / 2];
@@ -247,17 +254,31 @@ static void dictate_task(void *)
   bool limit = dictating;
   dictating = false;
   push_voice(limit || send_on_stop ? "V {\"end\":true}" : "V {\"cancel\":true}");
-  dictate_handle = nullptr;
-  vTaskDelete(nullptr);
+}
+
+static void dictate_task(void *)
+{
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    dictate_session();
+    dictate_running = false;
+  }
 }
 
 bool dictation_start()
 {
-  if (dictating || dictate_handle || busy) return false;
+  if (dictating || dictate_running || busy) return false;
   if (!mic_open()) return false;
+  if (!dictate_handle &&
+      xTaskCreatePinnedToCoreWithCaps(dictate_task, "dictate", 8192, nullptr, 5, &dictate_handle, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    dictate_handle = nullptr;
+    Serial.println("dictate: no memory for the task");
+    return false;  // nothing left set: the next hold tries again
+  }
   dictating = true;
+  dictate_running = true;
   level_db = -90;
-  xTaskCreatePinnedToCore(dictate_task, "dictate", 8192, nullptr, 5, &dictate_handle, 0);
+  xTaskNotifyGive(dictate_handle);
   return true;
 }
 
@@ -269,7 +290,7 @@ void dictation_stop(bool send)
   dictating = false;  // the task finishes its block and ends the stream
 }
 
-bool dictation_recording() { return dictate_handle != nullptr; }
+bool dictation_recording() { return dictate_running; }
 
 int dictation_level() { return level_db; }
 

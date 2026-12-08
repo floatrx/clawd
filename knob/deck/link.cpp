@@ -508,8 +508,9 @@ static void dispatch_task(void *)
       xSemaphoreTake(shared_mux, portMAX_DELAY);
       LinkKind active = shared.link;
       xSemaphoreGive(shared_mux);
-      Serial.printf("link: %s · last line ble %ld ms, usb %ld ms ago · clock %ld\n", link_name(active), age(LINK_BLE),
-                    age(LINK_USB), (long)time(nullptr));
+      Serial.printf("link: %s · last line ble %ld ms, usb %ld ms ago · clock %ld · internal %u (dma largest %u)\n", link_name(active),
+                    age(LINK_BLE), age(LINK_USB), (long)time(nullptr), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
     }
     LinkKind link = link_alive(LINK_BLE) ? LINK_BLE : link_alive(LINK_USB) ? LINK_USB : LINK_NONE;
     xSemaphoreTake(shared_mux, portMAX_DELAY);

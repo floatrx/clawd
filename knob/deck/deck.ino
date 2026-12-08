@@ -59,7 +59,7 @@ void setup()
   Serial.setRxBufferSize(32768);  // a relay state line is several KB
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // no reader on the USB port (a charger, a closed relay): logs drop, nothing waits
-  heap_caps_malloc_extmem_enable(256);  // Strings and JSON go to PSRAM: internal RAM is short with BLE on
+  heap_caps_malloc_extmem_enable(32);  // Strings and JSON go to PSRAM: internal RAM is short with BLE on (2026-12-08: at 256 the relay's small strings took internal RAM from 70 KB to 7 KB, and the mic found no DMA memory)
   time(nullptr);  // creates newlib's time lock now: lazily, later, it needs internal RAM that BLE has taken
   Touch_Init();
   lcd_lvgl_Init();
