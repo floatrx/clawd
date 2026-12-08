@@ -33,11 +33,17 @@ static lv_obj_t *setup_box, *setup_title, *setup_rows[SETUP_COUNT], *setup_hint,
 static bool egg_setup = false;  // an egg's carousel: «Гріти» or «Опції»
 // Where the crown is in the carousel: a dot per action under it (the neighbours' names clipped at the round edge
 // and ran into the action's own name, 2026-11-16).
-static lv_obj_t *dots[ACT_COUNT];
+static lv_obj_t *dots[ACT_COUNT], *dot_on;  // dot_on: the orange one, it slides between the grey dots
 
 static void paint_dots(int count, int at)
 {
   const int gap = 14, x0 = -(count - 1) * gap / 2;
+  if (count) {
+    lv_obj_clear_flag(dot_on, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(dot_on, LV_ALIGN_CENTER, x0 + at * gap, 130);
+  } else {
+    lv_obj_add_flag(dot_on, LV_OBJ_FLAG_HIDDEN);
+  }
   for (int i = 0; i < ACT_COUNT; i++) {
     if (i >= count) {
       lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
@@ -45,7 +51,7 @@ static void paint_dots(int count, int at)
     }
     lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(dots[i], LV_ALIGN_CENTER, x0 + i * gap, 130);
-    lv_obj_set_style_bg_color(dots[i], lv_color_hex(i == at ? 0xD97757 : 0x3A3B40), 0);
+    lv_obj_set_style_bg_color(dots[i], lv_color_hex(0x3A3B40), 0);
   }
 }
 static uint32_t last_frame = 0, last_paint = 0;
@@ -197,6 +203,10 @@ static void slide_act(int step)
   lv_anim_start(&a);
   lv_anim_set_values(&a, LV_OPA_20, LV_OPA_COVER);
   lv_anim_set_exec_cb(&a, slide_opa);
+  lv_anim_start(&a);
+  lv_anim_set_var(&a, dot_on);  // the orange dot travels one gap from where it was
+  lv_anim_set_values(&a, step > 0 ? -14 : 14, 0);
+  lv_anim_set_exec_cb(&a, slide_x);
   lv_anim_start(&a);
 }
 
@@ -411,6 +421,12 @@ void pet_app_create()
     lv_obj_set_style_border_width(d, 0, 0);
     lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
   }
+  dot_on = lv_obj_create(page);
+  lv_obj_set_size(dot_on, 7, 7);
+  lv_obj_set_style_radius(dot_on, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_border_width(dot_on, 0, 0);
+  lv_obj_set_style_bg_color(dot_on, lv_color_hex(0xD97757), 0);
+  lv_obj_clear_flag(dot_on, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
 
   hatch_arc = lv_arc_create(page);  // an egg: how far to hatching, round the whole rim
   lv_obj_set_size(hatch_arc, 344, 344);
