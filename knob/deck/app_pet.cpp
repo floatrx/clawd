@@ -181,6 +181,25 @@ static void draw(uint32_t now)
   lv_obj_invalidate(canvas);
 }
 
+// The action's name slides in from the side the carousel moved to (next: from the right) and fades up — a few px on
+// one label, never the whole screen (the panel's ~15–20 fps over SPI).
+static void slide_x(void *o, int32_t v) { lv_obj_set_style_translate_x((lv_obj_t *)o, v, 0); }
+static void slide_opa(void *o, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)o, (lv_opa_t)v, 0); }
+static void slide_act(int step)
+{
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, act_label);
+  lv_anim_set_time(&a, 180);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_set_values(&a, step > 0 ? 24 : -24, 0);
+  lv_anim_set_exec_cb(&a, slide_x);
+  lv_anim_start(&a);
+  lv_anim_set_values(&a, LV_OPA_20, LV_OPA_COVER);
+  lv_anim_set_exec_cb(&a, slide_opa);
+  lv_anim_start(&a);
+}
+
 static void turn(int step)
 {
   if (catch_active()) return catch_turn(step);
@@ -198,6 +217,7 @@ static void turn(int step)
     egg_setup = next;
     haptic_tick();
     paint();
+    slide_act(step);
     return;
   }
   if (stats_open || pet_look().stage == PET_DEAD) return;
@@ -206,6 +226,7 @@ static void turn(int step)
   act = next;
   haptic_tick();
   paint();
+  slide_act(step);
 }
 
 static void tap()
