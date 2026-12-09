@@ -27,7 +27,7 @@ static int main_focus = 0;   // the hub's row while the folder is open: swipe do
 static int focus = 0;  // the centre row's app
 
 static const int SLOTS = 5;  // rows on screen: the centre one and two on each side
-static lv_obj_t *page, *link_label, *folder_label, *hub_rim;
+static lv_obj_t *page, *link_label, *via_label, *folder_label, *hub_rim;
 static lv_obj_t *counts[5];  // the list's badge counters, one per slot
 static Accel hub_accel;
 // The agents round the left rim of the hub: one short arc per agent in its state's colour (the right rim is the
@@ -215,6 +215,29 @@ static void ring_breathe(uint32_t now)
     if (ring_working[k] && !lv_obj_has_flag(ring_arcs[k], LV_OBJ_FLAG_HIDDEN)) lv_obj_set_style_arc_opa(ring_arcs[k], opa, LV_PART_MAIN);
 }
 
+// Which way the knob talks to the Mac, always at the top of the hub (user, 2026-12-09: «хотілося би бачити …
+// як зараз саме шайба підключена»). A green dot = a live link; orange = none, and why.
+static void via_paint()
+{
+  if (!via_label) return;
+  if (in_dev) {  // the folder's title sits there
+    lv_obj_add_flag(via_label, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  lv_obj_clear_flag(via_label, LV_OBJ_FLAG_HIDDEN);
+  xSemaphoreTake(shared_mux, portMAX_DELAY);
+  LinkKind link = shared.link;
+  xSemaphoreGive(shared_mux);
+  bool ble = link_alive(LINK_BLE), usb = link_alive(LINK_USB);
+  String text;
+  if (ble) text = "#3DDC84 \u25CF# Bluetooth";
+  else if (usb) text = "#3DDC84 \u25CF# USB";
+  else if (link == LINK_WIFI) text = "#3DDC84 \u25CF# Wi-Fi";
+  else if (ble_connected()) text = String("#FF7A1A \u25CF# ") + L("BLE · no relay", "BLE · без релею");
+  else text = String("#FF7A1A \u25CF# ") + L("no link", "немає зв'язку");
+  set_text(via_label, text);
+}
+
 static void refresh()
 {
   if (!page || booting || lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN)) return;
@@ -253,6 +276,7 @@ static void refresh()
     set_text(subs[slot], linked && slot == SLOTS / 2 && app->subtitle ? app->subtitle() : "");
   }
   if (!linked) return;
+  via_paint();
   String problem = status_problem();
   set_text(link_label, problem.length() ? "• " + problem : "");
   lv_obj_set_style_text_color(link_label, lv_color_hex(C_ATTENTION), 0);
@@ -755,6 +779,8 @@ void hub_create()
   }
   grid_create(page);
   link_label = make_label(page, &deck_14, C_MUTED, 160, 120);
+  via_label = make_label(page, &deck_14, C_MUTED, -160, 150);
+  lv_label_set_recolor(via_label, true);
   folder_label = make_label(page, &deck_bold_16, 0x7AA2F7, -158, 140);
   lv_obj_set_style_text_letter_space(folder_label, 2, 0);
   lv_obj_add_flag(folder_label, LV_OBJ_FLAG_HIDDEN);
