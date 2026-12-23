@@ -544,6 +544,22 @@ void deck_open_agent(const String &worktree, const String &agent)
   commit();  // Orca shows the agent too, as a crown choice would
 }
 
+bool deck_open_first_waiting()
+{
+  for (const Worktree &w : all_worktrees) {
+    for (const Agent &a : w.agents) {
+      if (a.bucket != "attention") continue;
+      deck_open_agent(w.id, a.id);
+      int i = index_of(w.id);
+      if (i < 0) return true;  // hidden from the list: Claude on it is the best there is
+      const Agent *shown = shown_agent(worktrees[i]);
+      if (shown) agent_page_open(worktrees[i], *shown);
+      return true;
+    }
+  }
+  return false;
+}
+
 // ---- motion (Apex: comet while working, sonar while it needs you, one calm swap per crown step) ----
 
 static void bloom_step(void *, int32_t v)  // 0…1000: the ring grows from the card out past the rim and fades
@@ -910,6 +926,7 @@ static void run_test(const String &line)
   else if (verb == "catch") hub_open(&app_pet), catch_start();  // tests: a round of Catch
   else if (verb == "banner") banner_show_app(&app_pet, "тест банера"), Serial.printf("banner shown=%d\n", banner_is_shown());
   else if (verb == "slow") Serial.println("slowest UI pass: " + ui_slowest_note() + " · " + boot_note);
+  else if (verb == "crash" && arg == "now") abort();  // tests: the crash reporter (a core dump, then "L crash: …" → Telegram)
   else if (verb == "wifitry") wifi_app_test_try(arg);
   else if (verb == "ptarget") prompts_test_target(arg);
   else if (verb == "feed") Serial.println(feed_report());
@@ -972,6 +989,7 @@ static void loop_tick(lv_timer_t *)
     push_simple("enter");  // the hub ticked when the finger tapped: a second buzz 260 ms later felt like a stutter
   }
   agent_page_tick();
+  ota_tick(now);
   settings_tick();
   timer_tick();
   clock_tick();
@@ -1120,6 +1138,7 @@ extern "C" void ui_init(void)
   hub_create();
   cc_create();  // over the hub and the apps; the screensaver still covers it  // the hub covers the apps, and the knob boots into it
   buddy_create();  // last: the screensaver covers everything
+  ota_create();    // on the top layer: over the saver too
 
   sound_init();
   sound_set_level(settings.sound);

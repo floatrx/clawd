@@ -370,7 +370,7 @@ static void list_for(const App *app)
   }
 }
 
-static bool wake()
+static bool wake(bool tapped = false)
 {
   if (booting) {  // a touch during boot skips it
     end_boot();
@@ -379,6 +379,11 @@ static bool wake()
   buddy_input();
   if (!buddy_is_shown()) return false;
   buddy_hide();
+  // A tap on the waiting face («!») opens that agent's question; any other wake goes to the hub (user, 2026-12-23).
+  if (tapped && settings.saver_eyes && claude_mood() == "attention" && deck_open_first_waiting()) {
+    haptic_click();
+    return true;
+  }
   haptic_home();  // the hub stays where it was: no smart focus (user, 2026-12-23 — it kept opening «Розробка»)
   hub_home();
   return true;
@@ -401,7 +406,7 @@ void hub_turn(int step)
 
 static void tap()
 {
-  if (wake()) return;
+  if (wake(true)) return;
   if (cc_is_open()) return cc_tap();
   if (banner_take()) return;
   if (!current) {

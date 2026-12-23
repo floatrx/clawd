@@ -50,6 +50,7 @@ import os
 import pathlib
 import sys
 import re
+import subprocess
 import threading
 import time
 import unicodedata
@@ -79,6 +80,53 @@ DAY_S = 60.0  # GET /api/day: the timeline moves a minute at a time  # GET /api/
 
 def log(text):
     print(time.strftime("%H:%M:%S"), text, file=sys.stderr, flush=True)
+
+
+ELF_DIR = pathlib.Path.home() / ".config/orca-deck/elf"  # build.sh upload keeps each flashed ELF here, by its sha
+ADDR2LINE = next(iter(sorted(pathlib.Path.home().glob(
+    "Library/Arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-addr2line"))), None)
+OFFER = pathlib.Path.home() / ".config/orca-deck/firmware/offer.json"  # build.sh ota: {"size","md5","at"}
+NOTIFY = pathlib.Path(os.environ.get("KNOB_CRASH_NOTIFY", pathlib.Path.home() / ".claude/tg-send.sh"))
+
+
+def symbolize(note):
+    """ "crash: … · pc 0x… · bt 0x… · elf 1a2b3c4d" → the function and file:line of each address, from the flashed
+    build's ELF (matched by the sha the knob reports; a different build would name the wrong functions). """
+    sha = re.search(r"elf ([0-9a-f]{8})", note)
+    elf = next(iter(ELF_DIR.glob(f"{sha.group(1)}*.elf")), None) if sha else None
+    addresses = re.findall(r"0x4[0-9a-f]{7}", note)  # code lives at 0x40…–0x42…; data addresses are skipped
+    if not (elf and ADDR2LINE and addresses):
+        return []
+    out = subprocess.run([str(ADDR2LINE), "-pfiaC", "-e", str(elf), *addresses], capture_output=True, text=True,
+                         timeout=10).stdout
+    lines = []
+    for line in out.splitlines():
+        line = re.sub(r"\S*/esp-idf/", "esp-idf/", line)  # the CI build path of the SDK: noise
+        line = re.sub(r"\S*/knob/deck/", "", line)  # the repo path, not the whole home directory
+        line = re.sub(r"\S*/knob/libraries/", "", line)
+        if "??" not in line and line.strip() not in lines:  # the PC is also the backtrace's first entry
+            lines.append(line.strip())
+    return lines[:10]
+
+
+def report_crash(name, note):
+    """A crash line from the knob: logged with the symbols, and sent to Telegram (KNOB_CRASH_NOTIFY, default the
+    owner's tg-send.sh); a missing notifier only logs."""
+    symbols = symbolize(note)
+    for line in symbols:
+        log(f"knob ({name}) │   {line}")
+    if not NOTIFY.exists():
+        return
+    import html
+    text = "<b>Clawd crashed</b>\n<code>" + html.escape(note) + "</code>"
+    if symbols:
+        text += "\n<pre>" + html.escape("\n".join(symbols)) + "</pre>"
+    elif "elf " in note:
+        text += "\n<i>no matching ELF on the Mac: addresses only</i>"
+    try:
+        subprocess.Popen([str(NOTIFY), text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        log(f"crash notify failed: {error}")
 
 
 def bridge(method, path, body=None):
@@ -330,6 +378,8 @@ class Link:
         if not line.startswith("C "):
             if line:
                 log(f"knob ({self.name}) │ {line}")
+                if line.startswith("L crash: "):
+                    threading.Thread(target=report_crash, args=(self.name, line[2:]), daemon=True).start()
             return
         try:
             command = json.loads(line[2:])
@@ -458,6 +508,7 @@ def main():
     wifi_line, wifi_at = None, -WIFI_S
     prs_line, prs_at = None, -PRS_S
     feeds_lines, feeds_at = [], -FEEDS_S
+    offer_sent = OFFER.stat().st_mtime if OFFER.exists() else 0.0  # an old offer is never re-sent at start
     while True:
         if args.stdio and not links[0].alive:
             sys.exit(0)  # the app closed our stdin: it restarts us with the BLE link
@@ -556,6 +607,17 @@ def main():
             except Exception as error:  # an older bridge: no feed apps
                 log(f"feeds: {error}")
                 feeds_lines = []
+        if OFFER.exists() and OFFER.stat().st_mtime > offer_sent:  # a new OTA build staged: offer it once
+            live = [link for link in links if link.alive]
+            if live:
+                offer_sent = OFFER.stat().st_mtime
+                try:
+                    offer = json.loads(OFFER.read_text())
+                    line = encode("U", {"size": int(offer["size"]), "md5": str(offer["md5"])})
+                    live[0].send(line)  # one link is enough: the knob downloads over Wi-Fi either way
+                    log(f"ota: offered {offer['size']} bytes over {live[0].name}")
+                except Exception as error:
+                    log(f"ota: offer failed: {error}")
         for link in list(links):
             try:
                 link.tick(state_line, (mac_line, day_line, prompts_line, prs_line, wifi_line, *feeds_lines))

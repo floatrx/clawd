@@ -378,6 +378,8 @@ void handle_line(const String &line, LinkKind via)
     apply_prs(body);
   } else if (kind == 'G') {
     apply_feed(body);
+  } else if (kind == 'U' && via != LINK_WIFI) {  // an OTA offer: rides BLE / USB, the download goes over Wi-Fi
+    ota_offer(body, via);
   } else if (kind == 'W' && via != LINK_WIFI) {  // the networks ride only BLE / USB, never the air they configure
     apply_wifi(body);
   } else if (kind == 'T' && via == LINK_USB) {
@@ -540,7 +542,12 @@ static void dispatch_task(void *)
       xSemaphoreGive(shared_mux);
     }
     static bool boot_told = false;  // once a boot, to the relay's log (any non-C line is logged there)
+    static bool crash_told = false;  // the relay turns "L crash: …" into a Telegram message
     if (!boot_told && link == LINK_BLE) boot_told = ble_send_line("L " + boot_note + " · heap " + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    if (boot_told && !crash_told && link == LINK_BLE) crash_told = !crash_note.length() || ble_send_line("L " + crash_note);
+    static String ota_line;  // a failed OTA's reason, told once BLE is back
+    if (!ota_line.length()) ota_line = ota_take_result();
+    if (ota_line.length() && link == LINK_BLE && ble_send_line(ota_line)) ota_line = "";
     static uint32_t bat_told = 0;  // the battery probe: a line a minute to the relay's log
     if (link == LINK_BLE && millis() - bat_told > 60000) {
       bat_told = millis();

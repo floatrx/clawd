@@ -4,6 +4,9 @@
 #include "lcd_config.h"
 #include "deck.h"
 #include <esp_system.h>
+#include <esp_core_dump.h>
+#include <esp_app_desc.h>
+#include <esp_ota_ops.h>
 
 // Why the knob restarted, for the Mac's log (2026-11-15: it rebooted over and over off USB, where nothing reads the
 // serial port). RTC memory survives a soft reset, a panic, a watchdog and a brownout, not a power cut.
@@ -21,6 +24,35 @@ extern "C" void ui_frame_time(uint32_t ms)
   rtc_slowest_where[sizeof(rtc_slowest_where) - 1] = 0;
 }
 String boot_note;
+String crash_note;  // "crash: TASK WATCHDOG · task loopTask · pc 0x… · bt 0x… 0x… · elf 1a2b3c4d" — empty after a clean start
+
+// After a crash: where it happened, from the core dump in flash (the task, the PC, the backtrace, the ELF's sha so the
+// Mac can turn the addresses into function names with the matching build). The dump is erased once read: the next
+// crash writes a fresh one. A brownout or a watchdog without a dump still gets its reason line.
+static void read_crash(esp_reset_reason_t reason, const char *name)
+{
+  bool crashed = reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT || reason == ESP_RST_TASK_WDT ||
+                 reason == ESP_RST_WDT || reason == ESP_RST_BROWNOUT;
+  if (!crashed) return;
+  crash_note = String("crash: ") + name;
+  static esp_core_dump_summary_t summary;  // ~200 bytes: not on the setup stack
+  if (esp_core_dump_image_check() == ESP_OK && esp_core_dump_get_summary(&summary) == ESP_OK) {
+    char pc[16];
+    snprintf(pc, sizeof pc, "0x%08lx", (unsigned long)summary.exc_pc);
+    crash_note += String(" · task ") + summary.exc_task + " · pc " + pc + " · bt";
+    for (uint32_t i = 0; i < summary.exc_bt_info.depth && i < 8; i++) {
+      snprintf(pc, sizeof pc, " 0x%08lx", (unsigned long)summary.exc_bt_info.bt[i]);
+      crash_note += pc;
+    }
+    if (summary.exc_bt_info.corrupted) crash_note += " (corrupted)";
+    crash_note += String(" · elf ") + String((const char *)summary.app_elf_sha256).substring(0, 8);
+    esp_core_dump_image_erase();
+  } else {
+    char sha[9];
+    esp_app_get_elf_sha256(sha, sizeof sha);
+    crash_note += String(" · no core dump · elf ") + sha;
+  }
+}
 
 static const char *reason_name(esp_reset_reason_t r)
 {
@@ -53,9 +85,13 @@ void setup()
   rtc_slowest_ms = 0;
   rtc_boots++;
   rtc_uptime_s = 0;
-  boot_note = "boot #" + String(rtc_boots) + ": " + reason_name(reason) +
+  char elf[9];
+  esp_app_get_elf_sha256(elf, sizeof elf);  // the build: build.sh ota waits for this sha after an update
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  boot_note = "boot #" + String(rtc_boots) + " fw " + elf + " " + (running ? running->label : "?") + ": " + reason_name(reason) +
               (rtc_boots > 1 ? " after " + String(prev_up) + " s up · slowest UI pass " + String(prev_slowest) + " ms in " +
                                    prev_where : "");
+  read_crash(reason, reason_name(reason));
   Serial.setRxBufferSize(32768);  // a relay state line is several KB
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // no reader on the USB port (a charger, a closed relay): logs drop, nothing waits
@@ -66,6 +102,7 @@ void setup()
   lcd_bl_pwm_bsp_init(LCD_PWM_MODE_255);
   settings_apply();  // brightness and sound level from NVS
   Serial.println(boot_note);
+  if (crash_note.length()) Serial.println(crash_note);
   Serial.printf("Clawd: up · internal heap %u (largest %u) · psram %u\n",
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL), heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

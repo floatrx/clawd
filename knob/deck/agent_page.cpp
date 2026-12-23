@@ -12,9 +12,15 @@ static std::vector<lv_obj_t *> rows;  // focusable rows in body order
 static std::vector<int> row_kind;     // ROW_* below
 static std::vector<int> row_index;    // the variant / option index
 
-enum { ROW_VARIANT, ROW_SEND, ROW_OPTION, ROW_PICK, ROW_STEP };
+enum { ROW_VARIANT, ROW_SEND, ROW_OPTION, ROW_PICK, ROW_STEP, ROW_ORCA };
+// Orca 1.4.321 takes an answer to an agent's question only from Orca desktop or a paired phone: the bridge's
+// respondToQuestion fails with "Only a person using Orca desktop or mobile can answer agent session prompts". So the
+// page shows the question and its options as text, and its one button opens the session in Orca (user, 2026-12-23:
+// «Відкрити в Orca»). Flip this back only if Orca lets a local client answer again.
+static constexpr bool ORCA_TAKES_ANSWERS = false;
+static bool opened_in_orca = false;  // the button was tapped for this question: its label says to answer there
 
-static String agent_id, agent_bucket;
+static String agent_id, agent_bucket, agent_worktree;
 static AgentDetail page_detail;
 static uint32_t seen_version = 0;
 static String signature;           // what the rows were built from: rebuild only when it changes
@@ -27,7 +33,7 @@ static std::vector<std::set<String>> picks;  // per question: the option ids pic
 static bool group_mode()
 {
   const AgentDetail &d = page_detail;
-  if (!d.has_question || !d.group_answerable || d.questions.empty()) return false;
+  if (!ORCA_TAKES_ANSWERS || !d.has_question || !d.group_answerable || d.questions.empty()) return false;
   return d.questions.size() > 1 || d.questions[0].multi;  // one single-select question keeps the one-tap rows
 }
 
@@ -76,7 +82,7 @@ static lv_obj_t *add_row(const String &text, int kind, int index)
   lv_obj_set_style_border_width(row, 2, 0);
   // Thumb-sized (user, 2026-11-14: Send was too low for a thumb): options ≥ 50 px, Send ≥ 60 px.
   lv_obj_set_style_pad_all(row, 8, 0);
-  bool button = kind == ROW_SEND || kind == ROW_STEP, ticks = kind == ROW_VARIANT || kind == ROW_PICK;
+  bool button = kind == ROW_SEND || kind == ROW_STEP || kind == ROW_ORCA, ticks = kind == ROW_VARIANT || kind == ROW_PICK;
   lv_obj_set_style_pad_ver(row, button ? 18 : 14, 0);
   lv_obj_set_style_min_height(row, button ? 60 : 50, 0);
   lv_obj_set_style_pad_left(row, ticks ? 28 : 10, 0);
@@ -128,10 +134,26 @@ static void add_status(const char *text)
   lv_label_set_text(label, text);
 }
 
+static std::vector<lv_obj_t *> notes;  // plain grey lines: a question's options to read, not focusable
+
+static void add_note(const String &text)
+{
+  lv_obj_t *label = lv_label_create(body);
+  lv_obj_set_width(label, 236);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_font(label, &deck_14, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(C_DETAIL), 0);
+  lv_obj_set_style_pad_ver(label, 3, 0);
+  lv_label_set_text(label, text.c_str());
+  notes.push_back(label);
+}
+
 static void rebuild()
 {
   for (lv_obj_t *row : rows) lv_obj_del(row);
   rows.clear();
+  for (lv_obj_t *note : notes) lv_obj_del(note);
+  notes.clear();
   if (status_line) lv_obj_del(status_line), status_line = nullptr;
   row_kind.clear();
   row_index.clear();
@@ -154,6 +176,14 @@ static void rebuild()
     const Question &q = page_detail.questions[step];
     for (size_t i = 0; i < q.options.size(); i++) add_row(q.options[i].label, ROW_PICK, i);
     add_row(step + 1 < (int)page_detail.questions.size() ? "Next" : "Answer", ROW_STEP, 0);
+  } else if (loaded && page_detail.has_question && !ORCA_TAKES_ANSWERS) {
+    for (const Question &q : page_detail.questions) {  // the choices to read; the answer is given in Orca
+      for (const QuestionOption &o : q.options) add_note("• " + o.label);
+    }
+    if (page_detail.questions.empty()) {
+      for (const QuestionOption &o : page_detail.options) add_note("• " + o.label);
+    }
+    add_row(opened_in_orca ? L("Opened · answer in Orca", "Відкрито · відповідай в Orca") : L("Answer in Orca →", "Відповісти в Orca →"), ROW_ORCA, 0);
   } else if (loaded && page_detail.has_question) {
     if (page_detail.answerable) {
       for (size_t i = 0; i < page_detail.options.size(); i++) add_row(page_detail.options[i].label, ROW_OPTION, i);
@@ -218,6 +248,8 @@ void agent_page_open(const Worktree &w, const Agent &a)
 {
   agent_id = a.id;
   agent_bucket = a.bucket;
+  agent_worktree = w.id;
+  opened_in_orca = false;
   loaded = false;
   signature = "";
   ticked.clear();
@@ -266,6 +298,22 @@ void agent_page_turn(int step)
 
 void agent_page_tap()
 {
+  // The row under the finger wins (user via the Knob session, 2026-12-23: the finger did not always hit the option it
+  // was on — the tap acted on the crown's row). Off every row, or a tap with no point (T test channel): the crown's row.
+  lv_indev_t *indev = lv_indev_get_act();
+  if (indev) {
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    for (size_t i = 0; i < rows.size(); i++) {
+      lv_area_t r;
+      lv_obj_get_coords(rows[i], &r);
+      if (p.x >= r.x1 && p.x <= r.x2 && p.y >= r.y1 && p.y <= r.y2) {
+        focus = i;
+        paint();
+        break;
+      }
+    }
+  }
   if (focus < 0 || focus >= (int)rows.size()) return;
   int kind = row_kind[focus], index = row_index[focus];
   if (kind == ROW_VARIANT) {
@@ -274,6 +322,12 @@ void agent_page_tap()
     else ticked.insert(v);
     haptic_click();
     paint();
+  } else if (kind == ROW_ORCA) {  // Orca shows this agent, as the main page's tap does (go + enter)
+    push_simple("go", agent_worktree, agent_id);
+    push_simple("enter");
+    opened_in_orca = true;
+    haptic_click(2);
+    rebuild();
   } else if (kind == ROW_SEND) {
     String text = compose();
     if (!text.length()) {
@@ -370,7 +424,7 @@ void agent_page_create()
   lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(body, 0, 0);
   lv_obj_set_style_pad_all(body, 0, 0);
-  lv_obj_set_style_pad_row(body, 10, 0);
+  lv_obj_set_style_pad_row(body, 14, 0);  // room between the rows for a thumb
   lv_obj_set_style_pad_bottom(body, 44, 0);  // the last line clears the round bottom edge (it clipped "Working…")
   lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

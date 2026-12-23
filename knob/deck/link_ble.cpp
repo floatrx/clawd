@@ -50,6 +50,17 @@ void ble_forget()
   Serial.println("ble: bonds cleared, pairing open for 2 min");
 }
 
+void ble_pause(bool pause)
+{
+  server->advertiseOnDisconnect(!pause);
+  if (pause) {
+    NimBLEDevice::stopAdvertising();
+    if (conn_handle != BLE_HS_CONN_HANDLE_NONE) server->disconnect(conn_handle);
+  } else {
+    NimBLEDevice::startAdvertising();
+  }
+}
+
 void ble_drop()
 {
   if (conn_handle != BLE_HS_CONN_HANDLE_NONE) server->disconnect(conn_handle);

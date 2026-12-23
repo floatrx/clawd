@@ -158,6 +158,7 @@ void battery_tick();      // LVGL task: a reading every 10 s
 int battery_level();      // the knob's battery, %; -1 on USB or not read yet
 bool battery_charging();  // on USB (the pin then reads the USB rail, not the battery)
 String battery_text();    // "<sym> 92%" / "<bolt> USB": Montserrat labels only
+extern String crash_note;  // deck.ino: where the last crash happened, sent once to the Mac as "L crash: …"
 String ui_slowest_note();  // the slowest UI pass so far this run: "180 ms in Claude"  // deck.ino: "boot #3: BROWNOUT (power dipped) after 41 s up"
 extern Shared shared;
 
@@ -351,6 +352,15 @@ void buddy_enable(bool on);       // tests: "T saver off" keeps it away
 void buddy_show_now();
 String buddy_report();
 String claude_mood();
+
+// ota.cpp — a new build over Wi-Fi from the bridge (.work/plans/knob-ota.md)
+void ota_offer(const String &body, LinkKind via);  // the relay's U line
+bool ota_wanted();                                  // the Wi-Fi task: join and download
+void ota_download(const String &base_url);          // the Wi-Fi task, once joined
+String ota_take_result();                           // the link task: "L ota failed: …", once
+void ota_tick(uint32_t now);                        // LVGL task: progress screen; marks a new build valid
+void ota_create();
+void ble_pause(bool pause);                         // link_ble.cpp: drop the link and stop advertising (OTA)
 
 // eyes.cpp — the screensaver's Eyes style (default): two capsules acting out claude_mood()
 void eyes_create(lv_obj_t *parent);
@@ -546,6 +556,7 @@ void banner_tick();
 void ui_test_enqueue(const String &line);  // "T …" lines over USB: drive the UI from the Mac (tests)
 void ui_after_send(const String &agent_id, const String &sent = "");  // `sent`: the text, to fly away
 void deck_open_agent(const String &worktree, const String &agent);  // the banner's tap
+bool deck_open_first_waiting();  // the face's tap: Claude on the first needs-you agent, its page (the question) open
 std::vector<Agent> deck_all_agents();
 std::vector<DeckTarget> deck_chat_targets();  // every chat agent, the one on screen in Claude first  // every agent the bridge knows, for the hub's orbits  // Apex: back to the main page, turned to the next waiting agent
 void ui_close_pages();

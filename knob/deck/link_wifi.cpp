@@ -272,6 +272,7 @@ static void wifi_task(void *)
     bool relay = link_alive(LINK_BLE) || link_alive(LINK_USB);
     if (relay) relay_last = millis();
     bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > FALLBACK_AFTER_MS;
+    if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been paused for it (ota.cpp)
     radio(wanted);
     if (!wanted) {
       joined = false;
@@ -306,6 +307,10 @@ static void wifi_task(void *)
       xSemaphoreTake(shared_mux, portMAX_DELAY);
       shared.link = LINK_WIFI;
       xSemaphoreGive(shared_mux);
+    }
+    if (ota_wanted()) {
+      ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);
+      continue;  // a failed download comes back here with the offer cleared: the fallback rules again
     }
     Command c;
     if (pop_command(c)) {

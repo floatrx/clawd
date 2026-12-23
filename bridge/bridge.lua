@@ -956,6 +956,13 @@ local function onApi(method, route, query, headers, body)
     local detail = agentDetail(query.id)
     if not detail then return json(404, { error = "unknown agent" }) end
     return json(200, detail)
+  elseif method == "GET" and route == "/api/firmware" then  -- the staged OTA image (build.sh ota), behind the token
+    local file = io.open(os.getenv("HOME") .. "/.config/orca-deck/firmware/deck.bin", "rb")
+    if not file then return json(404, { error = "no firmware staged" }) end
+    local bytes = file:read("a")
+    file:close()
+    trail(string.format("firmware %d bytes to %s", #bytes, from))
+    return bytes, 200, { ["Content-Type"] = "application/octet-stream", ["Cache-Control"] = "no-store" }
   elseif method == "POST" and route == "/api/log" then
     local ok, message = pcall(hs.json.decode, body or "")
     if not ok or type(message) ~= "table" or type(message.text) ~= "string" then return json(400, { error = "bad log" }) end
