@@ -123,9 +123,18 @@ def report_crash(name, note):
         text += "\n<pre>" + html.escape("\n".join(symbols)) + "</pre>"
     elif "elf " in note:
         text += "\n<i>no matching ELF on the Mac: addresses only</i>"
+    # launchd gives the relay PATH=/usr/bin:/bin:…, and tg-send.sh runs pnpm / node: without these the send failed
+    # silently (2026-12-23, the first crash report never arrived).
+    home = pathlib.Path.home()
+    env = dict(os.environ, PATH=os.pathsep.join([str(home / "Library/pnpm/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+                                                  os.environ.get("PATH", "/usr/bin:/bin")]))
     try:
-        subprocess.Popen([str(NOTIFY), text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as error:
+        done = subprocess.run([str(NOTIFY), text], env=env, capture_output=True, text=True, timeout=60)
+        if done.returncode != 0:
+            log(f"crash notify failed: exit {done.returncode} {(done.stderr or done.stdout).strip()[-200:]}")
+        else:
+            log("crash notify: sent")
+    except (OSError, subprocess.TimeoutExpired) as error:
         log(f"crash notify failed: {error}")
 
 

@@ -101,7 +101,8 @@ void haptic_pattern(HapticPattern kind)
 {
   rec_event(kind == HAPTIC_DONE ? "done" : kind == HAPTIC_NEEDS_YOU ? "needs-you" : "alert");
   plays++;
-  sound_buzz(kind == HAPTIC_DONE ? 1 : 2);
+  // While the face is on screen it speaks for itself: it chirps when its mood changes (eyes.cpp), so no hum here.
+  if (kind == HAPTIC_ALERT || !buddy_is_shown() || !settings.saver_eyes) sound_buzz(kind == HAPTIC_DONE ? 1 : 2);
   if (!settings.haptics) return;
   const uint8_t *seq = PATTERNS[kind][3 - settings.haptics];
   uint8_t reg = 0x04;

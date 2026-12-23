@@ -26,6 +26,7 @@ typedef enum { WAVE_SINE, WAVE_TRIANGLE } wave_t;
 typedef struct {
   float freq, delay, length, peak;
   wave_t wave;
+  float glide;  // the frequency at the tone's end (a chirp); 0: steady
 } tone_t;
 
 static i2s_chan_handle_t tx;
@@ -60,12 +61,14 @@ static void play(const tone_t *t)
   // Exponential ramp from `peak` down to 0.0001 over the tone, as Web Audio's exponentialRampToValueAtTime.
   float decay = powf(0.0001f / t->peak, 1.0f / (t->length * SAMPLE_RATE));
   float gain = t->peak, phase = 0, step = t->freq / SAMPLE_RATE, scale = 32767.0f * level_gain();
+  float glide_step = t->glide > 0 ? (t->glide - t->freq) / SAMPLE_RATE / (t->length * SAMPLE_RATE) : 0;
   for (int done = 0; done < total;) {
     int n = total - done > CHUNK ? CHUNK : total - done;
     for (int i = 0; i < n; i++, done++) {
       float env = done < attack ? t->peak * done / attack : (gain *= decay);
       buf[i] = (int16_t)(wave_at(t->wave, phase) * env * scale);
       phase += step;
+      step += glide_step;  // linear in frequency: the chirp's slide
       if (phase >= 1.0f) phase -= 1.0f;
     }
     i2s_channel_write(tx, buf, n * sizeof(int16_t), &written, portMAX_DELAY);
@@ -80,10 +83,17 @@ static void sound_task(void *arg)
   }
 }
 
+static void enqueue_glide(float freq, float glide, float delay, float length, float peak, wave_t wave)
+{
+  if (!queue || level == 0) return;
+  tone_t t = {freq, delay, length, peak, wave, glide};
+  xQueueSend(queue, &t, 0);
+}
+
 static void enqueue(float freq, float delay, float length, float peak, wave_t wave)
 {
   if (!queue || level == 0) return;
-  tone_t t = {freq, delay, length, peak, wave};
+  tone_t t = {freq, delay, length, peak, wave, 0};
   xQueueSend(queue, &t, 0);  // a full queue drops the sound rather than block the UI
 }
 
@@ -143,4 +153,21 @@ void sound_click(void) { enqueue(1400, 0, 0.03f, 0.35f, WAVE_TRIANGLE); }
 void sound_buzz(int times)
 {
   for (int k = 0; k < times; k++) enqueue(140, k ? 0.18f : 0, 0.32f, 0.6f, WAVE_SINE);
+}
+
+// The face's voice (user, 2026-12-23: «звуки обличчя»): short sliding chirps, a robot's syllables, not alarms.
+//   happy    two rising notes — done
+//   question a dip, then a rise — an agent waits on you ("hm?")
+//   sleepy   one soft fall — the face falls asleep
+void sound_chirp(int kind)
+{
+  if (kind == CHIRP_HAPPY) {
+    enqueue_glide(1320, 1760, 0, 0.07f, 0.45f, WAVE_SINE);
+    enqueue_glide(1760, 2640, 0.02f, 0.10f, 0.45f, WAVE_SINE);
+  } else if (kind == CHIRP_QUESTION) {
+    enqueue_glide(990, 740, 0, 0.09f, 0.5f, WAVE_SINE);
+    enqueue_glide(880, 1480, 0.05f, 0.14f, 0.5f, WAVE_SINE);
+  } else {
+    enqueue_glide(660, 330, 0, 0.32f, 0.3f, WAVE_SINE);
+  }
 }

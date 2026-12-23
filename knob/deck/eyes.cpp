@@ -6,6 +6,7 @@
 // Only the eyes' own areas redraw (no full-screen motion: the panel draws ~15–20 fps over SPI).
 #include "deck.h"
 #include <math.h>
+#include "sound.h"
 
 #define EYE_GAP 62     // each eye's centre from the screen's centre
 #define EYE_Y -16      // the eyes' line, above the centre: room for the mouth
@@ -24,7 +25,8 @@ struct Face {
 };
 
 static lv_obj_t *layer, *eye[2], *lid_top[2], *lid_bot[2], *mouth, *mouth_cut;
-static lv_obj_t *bang, *zz[3];  // an orange "!" while an agent waits on you; z z Z drifting up while nothing runs
+static lv_obj_t *bang, *zz[3];
+static lv_point_t zz_pts[3][4];  // an orange "!" while an agent waits on you; z z Z drifting up while nothing runs
 static Face cur, want;
 static String forced;  // "T eyes <mood>": a test holds an emotion
 static uint32_t next_blink = 0, blink_at = 0, last_frame = 0;
@@ -119,21 +121,21 @@ static void signs(const String &mood, uint32_t now)
   } else {
     lv_obj_add_flag(bang, LV_OBJ_FLAG_HIDDEN);
   }
+  // The z's are drawn as strokes, so they can grow past the fonts' 30 px (user, 2026-12-23: «Zzz яскравішими і
+  // більшими»): 14 → 34 px as each one rises, bright at the middle of its way.
   for (int i = 0; i < 3; i++) {
     if (!asleep) {
       lv_obj_add_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
       continue;
     }
     float p = fmodf(now / 3000.0f + i / 3.0f, 1.0f);  // each z: 3 s from the eye's corner up and away
+    int size = 14 + lroundf(p * 20);
+    zz_pts[i][0] = {0, 0}, zz_pts[i][1] = {(lv_coord_t)size, 0};
+    zz_pts[i][2] = {0, (lv_coord_t)size}, zz_pts[i][3] = {(lv_coord_t)size, (lv_coord_t)size};
+    lv_line_set_points(zz[i], zz_pts[i], 4);
     lv_obj_clear_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(zz[i], LV_ALIGN_CENTER, 74 + lroundf(p * 34), EYE_Y - 40 - lroundf(p * 70));
-    lv_obj_set_style_text_opa(zz[i], (lv_opa_t)(220 * sinf(p * M_PI)), 0);
-    static bool big[3] = {true, true, true};
-    if (big[i] != (p > 0.5f)) {  // grows as it rises: z → Z (set on the change only: a new font re-lays the label)
-      big[i] = p > 0.5f;
-      lv_obj_set_style_text_font(zz[i], big[i] ? &deck_bold_30 : &deck_bold_16, 0);
-      lv_label_set_text(zz[i], big[i] ? "Z" : "z");
-    }
+    lv_obj_align(zz[i], LV_ALIGN_CENTER, 78 + lroundf(p * 40), EYE_Y - 44 - lroundf(p * 76));
+    lv_obj_set_style_line_opa(zz[i], (lv_opa_t)(255 * sinf(p * M_PI)), 0);
   }
 }
 
@@ -167,6 +169,15 @@ void eyes_tick(uint32_t now, const String &mood_in)
   ease(cur.mw, want.mw), ease(cur.mh, want.mh), ease(cur.mcut, want.mcut);
   place(blink_lid(mood, now));
   signs(mood, now);
+  static String said;  // the face's voice: one chirp a mood change (haptics.cpp skips its hum while the face shows)
+  if (mood != said) {
+    if (said.length()) {
+      if (mood == "done") sound_chirp(CHIRP_HAPPY);
+      else if (mood == "attention") sound_chirp(CHIRP_QUESTION);
+      else if (mood == "sleep") sound_chirp(CHIRP_SLEEPY);
+    }
+    said = mood;
+  }
 }
 
 static lv_obj_t *plain(lv_obj_t *parent, lv_color_t bg)
@@ -210,8 +221,10 @@ void eyes_create(lv_obj_t *parent)
   lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_add_flag(bang, LV_OBJ_FLAG_HIDDEN);
   for (int i = 0; i < 3; i++) {
-    zz[i] = lv_label_create(layer);
-    lv_obj_set_style_text_color(zz[i], lv_color_hex(C_MUTED), 0);
+    zz[i] = lv_line_create(layer);
+    lv_obj_set_style_line_width(zz[i], 4, 0);
+    lv_obj_set_style_line_rounded(zz[i], true, 0);
+    lv_obj_set_style_line_color(zz[i], lv_color_hex(C_DETAIL), 0);  // brighter than the old muted grey
     lv_obj_add_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
   }
   cur = {64, 96, 1, 0, 0, 0, 0xF1, 0xEF, 0xE9, 28, 6, 0};
