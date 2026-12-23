@@ -136,13 +136,13 @@ static void add_status(const char *text)
 
 static std::vector<lv_obj_t *> notes;  // plain grey lines: a question's options to read, not focusable
 
-static void add_note(const String &text)
+static void add_note(const String &text, uint32_t color = C_DETAIL)
 {
   lv_obj_t *label = lv_label_create(body);
   lv_obj_set_width(label, 236);
   lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_font(label, &deck_14, 0);
-  lv_obj_set_style_text_color(label, lv_color_hex(C_DETAIL), 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
   lv_obj_set_style_pad_ver(label, 3, 0);
   lv_label_set_text(label, text.c_str());
   notes.push_back(label);
@@ -167,6 +167,7 @@ static void rebuild()
     if (q.multi) head += String(head.length() ? " · " : "") + "pick any";
     text = (head.length() ? head + "\n" : "") + q.text;
   } else if (!loaded) text = "loading…";
+  else if (page_detail.has_question && !ORCA_TAKES_ANSWERS && page_detail.questions.size() > 1) text = page_detail.message;
   else if (page_detail.has_question) text = page_detail.question.length() ? page_detail.question : page_detail.message;
   else text = page_detail.message.length() ? page_detail.message : "(no message)";
   lv_label_set_text(message, text.c_str());
@@ -177,7 +178,9 @@ static void rebuild()
     for (size_t i = 0; i < q.options.size(); i++) add_row(q.options[i].label, ROW_PICK, i);
     add_row(step + 1 < (int)page_detail.questions.size() ? "Next" : "Answer", ROW_STEP, 0);
   } else if (loaded && page_detail.has_question && !ORCA_TAKES_ANSWERS) {
+    bool several = page_detail.questions.size() > 1;  // each question over its own options: one list read as one question
     for (const Question &q : page_detail.questions) {  // the choices to read; the answer is given in Orca
+      if (several) add_note(q.text, C_INK);
       for (const QuestionOption &o : q.options) add_note("• " + o.label);
     }
     if (page_detail.questions.empty()) {
@@ -198,6 +201,7 @@ static void rebuild()
   }
   // Apex opens the page scrolled to the ticks: focus the first actionable row.
   focus = rows.empty() ? -1 : 0;
+  if (!rows.empty() && row_kind[0] == ROW_ORCA) focus = -1;  // a question opens at its text; the crown or a finger reaches the button
   paint();
 }
 
@@ -314,6 +318,7 @@ void agent_page_tap()
       }
     }
   }
+  if (focus < 0 && rows.size() == 1 && row_kind[0] == ROW_ORCA) focus = 0;  // the page's one button: a tap anywhere opens Orca
   if (focus < 0 || focus >= (int)rows.size()) return;
   int kind = row_kind[focus], index = row_index[focus];
   if (kind == ROW_VARIANT) {
