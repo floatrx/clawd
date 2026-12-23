@@ -224,6 +224,29 @@ static void apply_prompts(const String &body)
   xSemaphoreGive(shared_mux);
 }
 
+static void apply_meetings(const String &body)
+{
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) return;
+  std::vector<MeetingItem> list;
+  for (JsonArray m : doc["m"].as<JsonArray>()) {
+    MeetingItem item;
+    item.id = m[0] | "";
+    item.title = m[1] | "";
+    item.start = m[2] | (int64_t)0;
+    item.end = m[3] | (int64_t)0;
+    item.calendar = m[4] | "";
+    item.link = m[5] | false;
+    list.push_back(item);
+  }
+  xSemaphoreTake(shared_mux, portMAX_DELAY);
+  shared.meetings = list;
+  shared.meetings_error = doc["e"] | "";
+  shared.meetings_loaded = doc["l"] | false;
+  shared.meetings_version++;
+  xSemaphoreGive(shared_mux);
+}
+
 static void apply_prs(const String &body)
 {
   JsonDocument doc;
@@ -376,6 +399,8 @@ void handle_line(const String &line, LinkKind via)
     apply_prompts(body);
   } else if (kind == 'R') {
     apply_prs(body);
+  } else if (kind == 'N') {
+    apply_meetings(body);
   } else if (kind == 'G') {
     apply_feed(body);
   } else if (kind == 'U' && via != LINK_WIFI) {  // an OTA offer: rides BLE / USB, the download goes over Wi-Fi

@@ -784,6 +784,67 @@ local function prCommand(message)
   return nil
 end
 
+-- Meetings (.work/plans/knob-next-meeting.md): the Mac's calendars through Clawd Calendar.app (EventKit; build it with
+-- bridge/calendar/build.sh). It runs every 2 min while /api/meetings is read and writes meetings.json. Titles go to
+-- the knob only — the trail gets a count, never a title (meetings are private; the repo is public).
+local CALENDAR_APP = os.getenv("HOME") .. "/.config/orca-deck/bin/Clawd Calendar.app"
+local MEETINGS_FILE = os.getenv("HOME") .. "/.config/orca-deck/meetings.json"
+local MEETINGS_SECONDS = 120
+
+local function refreshMeetings()
+  if deckBridge.meetingsBusy then return end
+  if not hs.fs.attributes(CALENDAR_APP) then
+    deckBridge.meetingsError = "run bridge/calendar/build.sh"
+    return
+  end
+  deckBridge.meetingsBusy = true
+  local task = hs.task.new("/usr/bin/open", function()
+    deckBridge.meetingsBusy = false
+    local ok, doc = pcall(hs.json.decode, readFile(MEETINGS_FILE) or "")
+    if not ok or type(doc) ~= "table" then
+      deckBridge.meetingsError = "calendar: no answer"
+    elseif doc.ok ~= true then
+      deckBridge.meetingsError = doc.error == "no access" and "no calendar access" or tostring(doc.error)
+    else
+      deckBridge.meetings, deckBridge.meetingsError = type(doc.events) == "table" and doc.events or {}, nil
+    end
+    trail("meetings: " .. (deckBridge.meetingsError or (#deckBridge.meetings .. " ahead")))
+  end, { "-g", "-W", CALENDAR_APP, "--args", "--out", MEETINGS_FILE })
+  if not task or not task:start() then deckBridge.meetingsBusy = false end
+end
+
+local function meetingsStatus()
+  local now = hs.timer.secondsSinceEpoch()
+  if now - (deckBridge.meetingsAt or 0) >= MEETINGS_SECONDS then
+    deckBridge.meetingsAt = now
+    refreshMeetings()
+  end
+  local out = {}
+  for _, e in ipairs(deckBridge.meetings or {}) do
+    out[#out + 1] = { id = e.id, title = e.title, start = e.start, ["end"] = e["end"], calendar = e.calendar,
+      link = type(e.url) == "string" }
+  end
+  return { v = core.PROTOCOL, at = nowMs(), meetings = out, error = deckBridge.meetingsError,
+    loaded = deckBridge.meetings ~= nil }
+end
+
+--- cmd "meeting" {id, action = "join" | "show"}: joins a meeting the list itself holds (its link), or shows it in
+--- Calendar.app. Only events from the cache: a knob cannot make the Mac open an arbitrary URL.
+local function meetingCommand(message)
+  if type(message.id) ~= "string" then return "meeting needs an id" end
+  for _, e in ipairs(deckBridge.meetings or {}) do
+    if e.id == message.id then
+      if message.action ~= "show" and type(e.url) == "string" and e.url:match("^https://") then
+        hs.urlevent.openURL(e.url)
+      else
+        hs.urlevent.openURL("ical://ekevent/" .. hs.http.encodeForQuery(e.id) .. "?method=show&options=more")
+      end
+      return nil
+    end
+  end
+  return "unknown meeting"
+end
+
 -- The knob's Wi-Fi networks (.work/plans/knob-wifi.md): ~/.config/orca-deck/wifi.json, served on this localhost port
 -- only — it carries passwords, so never on 7353 (LAN, tunnel). The relay brings it to the knob over BLE.
 local WIFI_FILE = os.getenv("HOME") .. "/.config/orca-deck/wifi.json"
@@ -890,6 +951,8 @@ local function run(message, via)
     return ack(cmd, focusCommand(message))
   elseif cmd == "pr" then
     return ack(cmd, prCommand(message))
+  elseif cmd == "meeting" then
+    return ack(cmd, meetingCommand(message))
   elseif cmd == "app" then
     return ack(cmd, deckBridge.feeds.command(message))
   elseif cmd == "wifi_add" then
@@ -950,6 +1013,8 @@ local function onApi(method, route, query, headers, body)
     return json(200, { v = core.PROTOCOL, groups = promptGroups() })
   elseif method == "GET" and route == "/api/prs" then
     return json(200, prsStatus())
+  elseif method == "GET" and route == "/api/meetings" then
+    return json(200, meetingsStatus())
   elseif method == "GET" and route == "/api/feeds" then
     return json(200, { v = core.PROTOCOL, feeds = deckBridge.feeds.all() })
   elseif method == "GET" and route == "/api/agent" then

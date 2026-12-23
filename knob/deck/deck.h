@@ -101,6 +101,13 @@ struct PrItem {
   bool mine = true, rerun = false;    // mine: authored (else a review request) · rerun: has a failed run
 };
 
+// GET /api/meetings via the relay's N line: the Meetings app (app_meetings.cpp). Times are UTC epoch ms.
+struct MeetingItem {
+  String id, title, calendar;
+  int64_t start = 0, end = 0;
+  bool link = false;  // the bridge knows a join link (else a tap shows the event in Calendar)
+};
+
 // GET /api/feeds via the relay's G lines: the feed apps (app_feed.cpp, bridge/feeds.lua).
 struct FeedItem {
   String key, title, detail, badge;
@@ -147,6 +154,10 @@ struct Shared {
   String prs_error;
   bool prs_loaded = false;
   uint32_t prs_version = 0;
+  std::vector<MeetingItem> meetings;
+  String meetings_error;
+  bool meetings_loaded = false;
+  uint32_t meetings_version = 0;
   std::vector<Feed> feeds;
 };
 
@@ -289,7 +300,7 @@ struct App {
   void (*swipe)(lv_dir_t dir);     // left / right; down never arrives (it is the hub's)
 };
 extern const App app_deck, app_settings, app_timer, app_clock, app_mac, app_jog, app_wheel, app_focus, app_usage, app_day,
-    app_prompts, app_mic, app_prs, app_wifi, app_snake, app_pet;
+    app_prompts, app_mic, app_prs, app_wifi, app_snake, app_pet, app_meetings;
 // app_feed.cpp — the developer feed apps, one template (.work/plans/knob-dev-apps.md)
 extern const App app_queue, app_turns, app_git, app_context, app_launch, app_digest, app_wrap, app_hands, app_logs, app_diff,
     app_deploy, app_ask, app_shutter, app_toggl, app_macros, app_notif;
@@ -441,6 +452,12 @@ String settings_report();
 void prs_create();
 void prs_tick();
 String prs_report();
+// app_meetings.cpp — the next meeting, its 2-minute banner and the saver's bell
+void meetings_create();
+void meetings_tick();
+String meetings_report();
+bool meetings_soon();      // a meeting starts within 2 min or runs < 5 min: the face shows a bell
+void meetings_bell_off();  // a tap on the face took the bell away
 
 // app_clock.cpp
 void clock_create();

@@ -73,6 +73,7 @@ MAC_S = 2.0
 WIFI_S = 15.0  # GET /api/wifi: a network added on the Mac reaches the knob soon; a localhost call is cheap
 PROMPTS_S = 30.0  # GET /api/prompts: the file is read on every call, so an edit shows up within this
 PRS_S = 30.0  # GET /api/prs: the bridge asks GitHub every 60 s
+MEETINGS_S = 60.0  # GET /api/meetings: the bridge reads the calendars every 2 min
 FEEDS_S = 3.0  # GET /api/feeds: the bridge reads caches only; an app command asks again at once
 FEEDS_ITEMS = 30
 DAY_S = 60.0  # GET /api/day: the timeline moves a minute at a time  # GET /api/mac: CPU is measured between two calls, so not much faster
@@ -104,7 +105,9 @@ def symbolize(note):
         line = re.sub(r"\S*/esp-idf/", "esp-idf/", line)  # the CI build path of the SDK: noise
         line = re.sub(r"\S*/knob/deck/", "", line)  # the repo path, not the whole home directory
         line = re.sub(r"\S*/knob/libraries/", "", line)
-        if "??" not in line and line.strip() not in lines:  # the PC is also the backtrace's first entry
+        # Drop only addresses with no function at all ("0x…: ?? ??:0"); a ROM / blob function without a file
+        # ("r_lld_… at ??:?") still names where it happened (2026-12-23: the BLE controller crash showed nothing).
+        if not re.search(r": \?\? ", line) and line.strip() not in lines:  # the PC is also the backtrace's first entry
             lines.append(line.strip())
     return lines[:10]
 
@@ -516,6 +519,7 @@ def main():
     prompts_line, prompts_at = None, -PROMPTS_S
     wifi_line, wifi_at = None, -WIFI_S
     prs_line, prs_at = None, -PRS_S
+    meetings_line, meetings_at = None, -MEETINGS_S
     feeds_lines, feeds_at = [], -FEEDS_S
     offer_sent = OFFER.stat().st_mtime if OFFER.exists() else 0.0  # an old offer is never re-sent at start
     while True:
@@ -606,6 +610,17 @@ def main():
             except Exception as error:  # an older bridge: no radar
                 log(f"prs: {error}")
                 prs_line = None
+        if links and time.time() - meetings_at >= MEETINGS_S:
+            meetings_at = time.time()
+            try:  # N: the next meetings — [id, title, start ms, end ms, calendar, has a link]; never logged
+                cal = bridge("GET", "/api/meetings")
+                meetings_line = encode("N", {"e": (cal.get("error") or "")[:60], "l": bool(cal.get("loaded")), "m": [
+                    [m["id"][:80], (m.get("title") or "")[:60], int(m["start"]), int(m["end"]), (m.get("calendar") or "")[:24],
+                     bool(m.get("link"))]
+                    for m in (cal["meetings"] if isinstance(cal.get("meetings"), list) else [])[:6]]})
+            except Exception as error:  # an older bridge: no meetings
+                log(f"meetings: {type(error).__name__}")
+                meetings_line = None
         if links and (time.time() - feeds_at >= FEEDS_S or FEEDS_DUE.is_set()):
             if FEEDS_DUE.is_set():
                 time.sleep(0.4)  # the action's own result (a note, a mark in todo.md) lands first
@@ -629,7 +644,7 @@ def main():
                     log(f"ota: offer failed: {error}")
         for link in list(links):
             try:
-                link.tick(state_line, (mac_line, day_line, prompts_line, prs_line, wifi_line, *feeds_lines))
+                link.tick(state_line, (mac_line, day_line, prompts_line, prs_line, meetings_line, wifi_line, *feeds_lines))
             except Exception as error:  # a write failed: the cable is out
                 log(f"{link.name}: {error}")
                 link.alive = False

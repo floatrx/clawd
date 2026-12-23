@@ -13,7 +13,7 @@ static String dev_subtitle() { return L("15 apps · Queue, Git, Diff…", "15 а
 const App app_dev = {"Dev", LV_SYMBOL_DIRECTORY, 0x7AA2F7, dev_show, dev_hide, dev_subtitle, nullptr, nullptr, nullptr, nullptr};
 
 static const App *const MAIN_APPS[] = {&app_deck, &app_pet, &app_usage, &app_prompts,  // Claude first, Clawd second (user, 2026-11-16)
-                                       &app_prs, &app_dev, &app_day, &app_focus, &app_mic, &app_timer,
+                                       &app_prs, &app_dev, &app_day, &app_meetings, &app_focus, &app_mic, &app_timer,
                                        &app_mac, &app_jog, &app_wheel, &app_snake, &app_clock, &app_wifi, &app_settings};
 static const App *const DEV_APPS[] = {&app_queue, &app_turns, &app_git, &app_context, &app_launch, &app_digest, &app_wrap,
                                       &app_hands, &app_logs, &app_diff, &app_deploy, &app_ask, &app_shutter, &app_toggl,
@@ -125,7 +125,7 @@ static const lv_opa_t OPA[SLOTS] = {LV_OPA_30, LV_OPA_60, LV_OPA_COVER, LV_OPA_6
 const char *hub_shown_name(const App *app)
 {
   static const struct { const App *app; const char *name; } UA[] = {
-      {&app_usage, "Ліміти"}, {&app_prompts, "Промпти"}, {&app_prs, "PR-радар"}, {&app_day, "День"}, {&app_focus, "Фокус"},
+      {&app_usage, "Ліміти"}, {&app_prompts, "Промпти"}, {&app_prs, "PR-радар"}, {&app_day, "День"}, {&app_meetings, "Зустрічі"}, {&app_focus, "Фокус"},
       {&app_mic, "Мікрофон"}, {&app_timer, "Таймер"}, {&app_mac, "Мак"}, {&app_jog, "Джог"}, {&app_wheel, "Колесо"},
       {&app_snake, "Змійка"}, {&app_clock, "Годинник"}, {&app_settings, "Налаштування"}};
   if (app == &app_dev) return settings.lang ? "Dev" : "Розробка";
@@ -380,6 +380,12 @@ static bool wake(bool tapped = false)
   if (!buddy_is_shown()) return false;
   buddy_hide();
   // A tap on the waiting face («!») opens that agent's question; any other wake goes to the hub (user, 2026-12-23).
+  if (tapped && settings.saver_eyes && meetings_soon()) {  // the bell: the meeting, one more tap joins it
+    meetings_bell_off();
+    hub_open(&app_meetings);
+    haptic_click();
+    return true;
+  }
   if (tapped && settings.saver_eyes && claude_mood() == "attention" && deck_open_first_waiting()) {
     haptic_click();
     return true;
@@ -601,6 +607,7 @@ String hub_report()
   if (current == &app_prompts) return "Prompts " + prompts_report();
   if (current == &app_mic) return "Mic " + micmute_report();
   if (current == &app_prs) return "PRs " + prs_report();
+  if (current == &app_meetings) return "Meetings " + meetings_report();
   if (current == &app_wifi) return "Wi-Fi " + wifi_app_report();
   String rec = recents[1] ? String(" prev=") + recents[1]->name : "";
   return current ? String(current->name) + rec : (booting ? "hub(boot)" : in_dev ? "hub/dev" : "hub") + (settings.hub_grid ? " " + grid_report() : "") + globe_report();

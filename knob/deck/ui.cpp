@@ -1019,6 +1019,7 @@ static void loop_tick(lv_timer_t *)
   feed_tick();
   micmute_tick();
   prs_tick();
+  meetings_tick();
   wifi_app_tick();
   battery_tick();
   cc_tick();
@@ -1145,6 +1146,7 @@ extern "C" void ui_init(void)
   feed_create();
   micmute_create();
   prs_create();
+  meetings_create();
   wifi_app_create();
   dictate_create();
   banner_create();

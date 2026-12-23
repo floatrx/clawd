@@ -25,7 +25,7 @@ struct Face {
 };
 
 static lv_obj_t *layer, *eye[2], *lid_top[2], *lid_bot[2], *mouth, *mouth_cut;
-static lv_obj_t *bang, *zz[3];
+static lv_obj_t *bang, *bell, *zz[3];  // bell: a meeting starts within 2 min (app_meetings.cpp)
 static lv_point_t zz_pts[3][4];  // an orange "!" while an agent waits on you; z z Z drifting up while nothing runs
 static Face cur, want;
 static String forced;  // "T eyes <mood>": a test holds an emotion
@@ -114,7 +114,13 @@ static void place(float blink)
 // The signs around the face: "!" over the eyes, bouncing with them; three z's rising and fading in turn.
 static void signs(const String &mood, uint32_t now)
 {
-  bool waiting = mood == "attention", asleep = mood == "sleep";
+  bool ringing = meetings_soon(), waiting = mood == "attention" && !ringing, asleep = mood == "sleep";
+  if (ringing) {  // a meeting: the bell over the eyes, swinging a little, in place of the "!"
+    lv_obj_clear_flag(bell, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(bell, LV_ALIGN_CENTER, lroundf(4 * sinf(now / 1000.0f * 2 * M_PI / 0.5f)), EYE_Y - 100 + lroundf(cur.y));
+  } else {
+    lv_obj_add_flag(bell, LV_OBJ_FLAG_HIDDEN);
+  }
   if (waiting) {
     lv_obj_clear_flag(bang, LV_OBJ_FLAG_HIDDEN);
     lv_obj_align(bang, LV_ALIGN_CENTER, 0, EYE_Y - 100 + lroundf(cur.y));
@@ -134,7 +140,8 @@ static void signs(const String &mood, uint32_t now)
     zz_pts[i][2] = {0, (lv_coord_t)size}, zz_pts[i][3] = {(lv_coord_t)size, (lv_coord_t)size};
     lv_line_set_points(zz[i], zz_pts[i], 4);
     lv_obj_clear_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align(zz[i], LV_ALIGN_CENTER, 78 + lroundf(p * 40), EYE_Y - 44 - lroundf(p * 76));
+    // A long, slanted path: three z's 1/3 apart must not overlap (the first strokes did, 2026-12-24 shot).
+    lv_obj_align(zz[i], LV_ALIGN_CENTER, 70 + lroundf(p * 64), EYE_Y - 34 - lroundf(p * 118));
     lv_obj_set_style_line_opa(zz[i], (lv_opa_t)(255 * sinf(p * M_PI)), 0);
   }
 }
@@ -163,6 +170,7 @@ void eyes_tick(uint32_t now, const String &mood_in)
   // No tasks — no agents at all, or none working, waiting or freshly done — is sleep, with its Zzz (user, 2026-12-23).
   // A test can still force the calm "idle" face.
   String mood = forced.length() ? forced : mood_in == "idle" ? String("sleep") : mood_in;
+  if (!forced.length() && meetings_soon()) mood = "attention";  // a call is due: the face looks up, wide, at you
   target(mood, now);
   ease(cur.w, want.w), ease(cur.h, want.h), ease(cur.top, want.top), ease(cur.bot, want.bot);
   ease(cur.x, want.x), ease(cur.y, want.y), ease(cur.r, want.r), ease(cur.g, want.g), ease(cur.b, want.b);
@@ -220,6 +228,23 @@ void eyes_create(lv_obj_t *parent)
   lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
   lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_add_flag(bang, LV_OBJ_FLAG_HIDDEN);
+  // The bell, drawn: a dome, its rim and the clapper, in the Meetings app's amber.
+  bell = lv_obj_create(layer);
+  lv_obj_remove_style_all(bell);
+  lv_obj_set_size(bell, 48, 62);
+  lv_obj_clear_flag(bell, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+  lv_color_t amber = lv_color_hex(0xFFB454);
+  lv_obj_t *dome = plain(bell, amber), *rim = plain(bell, amber), *clapper = plain(bell, amber);
+  lv_obj_set_size(dome, 34, 42);
+  lv_obj_set_style_radius(dome, 17, 0);
+  lv_obj_align(dome, LV_ALIGN_TOP_MID, 0, 0);
+  lv_obj_set_size(rim, 48, 8);
+  lv_obj_set_style_radius(rim, 4, 0);
+  lv_obj_align(rim, LV_ALIGN_TOP_MID, 0, 38);
+  lv_obj_set_size(clapper, 12, 12);
+  lv_obj_set_style_radius(clapper, LV_RADIUS_CIRCLE, 0);
+  lv_obj_align(clapper, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_add_flag(bell, LV_OBJ_FLAG_HIDDEN);
   for (int i = 0; i < 3; i++) {
     zz[i] = lv_line_create(layer);
     lv_obj_set_style_line_width(zz[i], 4, 0);
