@@ -227,7 +227,7 @@ static void via_paint()
   xSemaphoreTake(shared_mux, portMAX_DELAY);
   LinkKind link = shared.link;
   xSemaphoreGive(shared_mux);
-  bool ble = link_alive(LINK_BLE), usb = link_alive(LINK_USB);
+  bool ble = link_recent(LINK_BLE), usb = link_recent(LINK_USB);  // a BLE drop that reconnects in seconds stays green
   String text;
   if (ble) text = "#3DDC84 \u25CF# Bluetooth";
   else if (usb) text = "#3DDC84 \u25CF# USB";

@@ -22,7 +22,7 @@ String battery_report()
 {
   int pin = battery_pin_mv();
   return "bat pin=" + String(pin) + " mV · x2=" + String(pin * 2) + " · x3=" + String(pin * 3) + " · up " +
-         String(millis() / 1000) + " s · usb " + (link_alive(LINK_USB) ? "link" : "-");
+         String(millis() / 1000) + " s · usb " + (link_alive(LINK_USB) ? "link" : "-") + " · " + ble_report();
 }
 
 // A typical Li-ion discharge curve (mV -> %), linear between the points.

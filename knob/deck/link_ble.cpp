@@ -23,6 +23,17 @@ static volatile uint32_t pairing_until = 0;  // a new central may pair before th
 // notify() itself fails while nobody is subscribed, and the dispatcher retries.
 bool ble_connected() { return conn_handle != BLE_HS_CONN_HANDLE_NONE && encrypted; }
 
+static uint32_t drops = 0;  // disconnects since boot; 520 = supervision timeout (0x200 + HCI 0x08)
+static int last_reason = 0;
+
+String ble_report()
+{
+  int8_t rssi = 0;
+  bool have = conn_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_rssi(conn_handle, &rssi) == 0;
+  return "ble rssi " + (have ? String(rssi) + " dBm" : String("-")) + " · drops " + String(drops) +
+         (drops ? " (last " + String(last_reason) + ")" : "");
+}
+
 bool ble_send_line(const String &line)
 {
   if (!ble_connected()) return false;
@@ -80,7 +91,6 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     conn_handle = info.getConnHandle();
     encrypted = info.isEncrypted();
     subscribed = false;
-    s->updateConnParams(info.getConnHandle(), 12, 24, 0, 400);  // 15–30 ms interval, 4 s timeout
     // The Mac starts pairing itself: it reads TX first (READ_ENC). A security request from the knob
     // (startSecurity) was ignored by macOS and timed out after 30 s (reason 534).
     Serial.printf("ble: connected %s\n", info.getAddress().toString().c_str());
@@ -88,6 +98,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer *, NimBLEConnInfo &info, int reason) override
   {
     if (info.getConnHandle() == conn_handle) conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    drops++;
+    last_reason = reason;
     encrypted = subscribed = false;
     Serial.printf("ble: disconnected, reason %d\n", reason);
   }
@@ -119,6 +131,11 @@ class TxCallbacks : public NimBLECharacteristicCallbacks {
   {
     subscribed = value & 1;
     encrypted = info.isEncrypted();
+    // The link's parameters are asked for once the relay listens, not in onConnect: an update during pairing raced
+    // the encryption ("Failed to encrypt"), most drops came 2-4 s after a connect, and the controller once hung in
+    // its connection-update procedure (INTERRUPT WATCHDOG in btController, 2026-12-23). 15-30 ms interval, 6 s
+    // supervision timeout (Apple's maximum): the Mac's radio also serves a keyboard, a trackpad and an A2DP speaker.
+    if (subscribed && encrypted) server->updateConnParams(info.getConnHandle(), 12, 24, 0, 600);
   }
 };
 

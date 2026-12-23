@@ -176,6 +176,7 @@ extern Shared shared;
 #define POLL_MS 1000
 #define RETRY_FOR_MS 5000  // an undelivered command waits this long; later it would surprise
 #define LINK_ALIVE_MS 3000 // a relay link is gone after this long without S or K
+#define LINK_GRACE_MS 10000 // ...but the UI calls it lost only after this long: a BLE drop reconnects in ~3 s
 
 // link.cpp
 void link_init();
@@ -197,6 +198,7 @@ const char *link_name(LinkKind kind);
 uint32_t link_seen_at(LinkKind kind);
 void link_seen(LinkKind kind);
 bool link_alive(LinkKind kind);
+bool link_recent(LinkKind kind);  // seen within LINK_GRACE_MS: what the UI shows; routing uses link_alive
 
 // wifi_store.cpp — the Wi-Fi networks in NVS (no reflash per place)
 #define WIFI_MAX 8
@@ -221,6 +223,7 @@ void serial_send_line(const String &line);
 void ble_link_start();
 bool ble_send_line(const String &line);
 bool ble_connected();
+String ble_report();  // rssi, drops and the last drop's reason, for the minute's L line
 void ble_forget();
 void ble_drop();  // test: end the connection as if the knob went out of range
 void wifi_link_start();

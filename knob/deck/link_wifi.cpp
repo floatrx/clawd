@@ -282,7 +282,9 @@ static void wifi_task(void *)
       joined = false;
       // Wi-Fi off is the user's choice, not the problem: the missing link is Bluetooth (user, 2026-11-14: «вимкнений
       // Wi-Fi, а ти показуєш … Wi-Fi off»).
-      if (!relay) set_status(false, ble_connected() ? L("waiting for the relay…", "чекаю на релей…") : L("Bluetooth: looking for the Mac…", "Bluetooth: шукаю Мак…"));
+      // A BLE drop reconnects in ~3 s (the Mac's radio is busy with HID and A2DP): only a link gone longer than
+      // LINK_GRACE_MS is a problem to show (user, 2026-12-23: «дуже часто вивалюється … чекаю на релей»).
+      if (!relay && !link_recent(LINK_BLE) && !link_recent(LINK_USB)) set_status(false, ble_connected() ? L("waiting for the relay…", "чекаю на релей…") : L("Bluetooth: looking for the Mac…", "Bluetooth: шукаю Мак…"));
       vTaskDelay(pdMS_TO_TICKS(250));
       continue;
     }

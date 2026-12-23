@@ -25,6 +25,7 @@ const char *link_name(LinkKind kind)
 void link_seen(LinkKind kind) { seen_at[kind] = millis(); }
 uint32_t link_seen_at(LinkKind kind) { return seen_at[kind]; }
 bool link_alive(LinkKind kind) { return seen_at[kind] && millis() - seen_at[kind] < LINK_ALIVE_MS; }
+bool link_recent(LinkKind kind) { return seen_at[kind] && millis() - seen_at[kind] < LINK_GRACE_MS; }
 
 void set_status(bool online, const String &text)
 {
