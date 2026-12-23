@@ -540,8 +540,8 @@ static void fade_row(void *row, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)ro
 
 static void end_boot()
 {
-  booting = false;
-  smart_focus();
+  booting = false;  // power-on always lands on the main list's top: no smart focus here — at 18:00+ it opened
+                    // «Розробка» on Wrap-up (user, 2026-12-23: «має завжди завантажувати головний екран»)
   lv_obj_add_flag(spinner, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(boot_label, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(boot_name, LV_OBJ_FLAG_HIDDEN);

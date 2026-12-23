@@ -32,6 +32,9 @@ static volatile int pending_steps = 0;
 
 static lv_obj_t *dots[MAX_DOTS];  // arcs since 2026-11-14 (user: PR Radar's arcs look much nicer than dots)
 static bool dot_attention[MAX_DOTS];  // its lead agent needs you: the arc pulses
+static lv_color_t dot_color[MAX_DOTS];  // the arc's full colour; dimmed by mixing with black, never by opacity:
+// a translucent rounded arc draws its end caps over its own ends, and the double blend left bright dots there (2026-12-23)
+static lv_color_t dot_dim(int i, lv_opa_t opa) { return lv_color_mix(dot_color[i], lv_color_black(), opa); }
 static int dot_count = 0;
 static String dot_ids;
 static lv_obj_t *comet;
@@ -280,8 +283,8 @@ static void render()
     bool sel = i == index_shown;
     bool empty = w.agents.empty();
     lv_obj_set_style_arc_width(dots[i], sel ? 16 : empty ? 4 : 8, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(dots[i], empty ? lv_color_hex(0x444444) : lv_color_hex(color_of(bucket)), LV_PART_MAIN);
-    lv_obj_set_style_arc_opa(dots[i], sel ? LV_OPA_COVER : LV_OPA_50, LV_PART_MAIN);
+    dot_color[i] = empty ? lv_color_hex(0x444444) : lv_color_hex(color_of(bucket));
+    lv_obj_set_style_arc_color(dots[i], dot_dim(i, sel ? LV_OPA_COVER : LV_OPA_50), LV_PART_MAIN);
     dot_attention[i] = bucket == "attention";
   }
   place_dots();
@@ -677,7 +680,7 @@ static void motion(uint32_t now)
     for (int i = 0; i < dot_count; i++) {
       if (!dot_attention[i]) continue;
       lv_opa_t base = i == index_shown ? 150 : 60;
-      lv_obj_set_style_arc_opa(dots[i], (lv_opa_t)(base + (255 - base) * pulse), LV_PART_MAIN);
+      lv_obj_set_style_arc_color(dots[i], dot_dim(i, (lv_opa_t)(base + (255 - base) * pulse)), LV_PART_MAIN);
     }
   }
 }
