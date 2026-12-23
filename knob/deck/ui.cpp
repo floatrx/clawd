@@ -831,13 +831,26 @@ const App app_deck = {"Claude", LV_SYMBOL_LIST, C_ATTENTION, deck_show, deck_hid
 // ---- test channel: "T …" lines over USB drive the UI as the hands would (like Apex's DebugLaunch) ----
 
 // "T shot": the screen as RGB565 (big-endian: LV_COLOR_16_SWAP), base64 in SHOTD lines between SHOT and SHOT END —
-// knob/test/shot.py turns it into a PNG. The top layer (a flying text) is not in it.
+// knob/test/shot.py turns it into a PNG. The top layer (banners, the OTA screen) is blended over it: before
+// 2026-12-23 a shot during an OTA showed the hub under the progress screen.
 static void screenshot()
 {
   lv_img_dsc_t *snap = lv_snapshot_take(lv_scr_act(), LV_IMG_CF_TRUE_COLOR);
   if (!snap) {
     Serial.println("SHOT failed: no memory");
     return;
+  }
+  if (lv_obj_get_child_cnt(lv_layer_top())) {
+    lv_img_dsc_t *top = lv_snapshot_take(lv_layer_top(), LV_IMG_CF_TRUE_COLOR_ALPHA);  // colour (2 B) + alpha (1 B)
+    if (top && top->header.w == snap->header.w && top->header.h == snap->header.h) {
+      lv_color_t *base = (lv_color_t *)snap->data;
+      const uint8_t *over = top->data;
+      for (uint32_t i = 0, n = snap->header.w * snap->header.h; i < n; i++, over += 3) {
+        uint8_t alpha = over[2];
+        if (alpha) base[i] = lv_color_mix(*(const lv_color_t *)over, base[i], alpha);
+      }
+    }
+    if (top) lv_snapshot_free(top);
   }
   Serial.setTxTimeoutMs(200);  // a reader is there (shot.py): wait for it, or the 260 KB drop (boot sets 0)
   Serial.printf("SHOT %d %d\n", (int)snap->header.w, (int)snap->header.h);

@@ -19,7 +19,7 @@ static volatile bool wanted = false;  // an offer is being carried out (the Wi-F
 static volatile int progress = -1;    // 0–100 while downloading, -1 idle
 static uint32_t offer_size = 0, offered_at = 0;
 static String offer_md5, result;      // result: what to tell the Mac once a link is back ("L ota …")
-static lv_obj_t *layer, *arc, *label;
+static lv_obj_t *layer, *arc, *label, *hint;
 
 extern "C" bool verifyRollbackLater() { return true; }  // Arduino: do not mark a new app valid at start; we do
 
@@ -176,7 +176,9 @@ void ota_tick(uint32_t now)
   if (p == shown) return;
   shown = p;
   lv_arc_set_value(arc, p);
-  set_text(label, p == 0 ? L("Updating…", "Оновлення…") : String(p) + "%");
+  set_text(label, p == 0 ? "…" : String(p) + "%");
+  // The phase, so the number reads as something (wayfinding): fetching (0–50) is safe to lose, writing is not.
+  set_text(hint, p < 50 ? L("downloading over Wi-Fi", "завантаження по Wi-Fi") : L("writing · do not switch off", "запис · не вимикай"));
 }
 
 void ota_create()
@@ -204,8 +206,11 @@ void ota_create()
   lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
   label = make_label(layer, &deck_bold_30, C_INK, 0, 240);
   lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_t *hint = make_label(layer, &deck_14, C_MUTED, 0, 240);
+  hint = make_label(layer, &deck_14, C_MUTED, 0, 240);
   lv_obj_align(hint, LV_ALIGN_CENTER, 0, 40);
-  set_text(hint, L("over Wi-Fi · do not switch off", "по Wi-Fi · не вимикай"));
+  lv_obj_t *title = make_label(layer, &deck_bold_16, C_WORKING, 0, 300);  // where am I: the update, not a stuck page
+  lv_obj_set_style_text_letter_space(title, 2, 0);
+  lv_obj_align(title, LV_ALIGN_CENTER, 0, -44);
+  set_text(title, L("FIRMWARE UPDATE", "ОНОВЛЕННЯ ПРОШИВКИ"));
   lv_obj_add_flag(layer, LV_OBJ_FLAG_HIDDEN);
 }
