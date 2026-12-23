@@ -95,7 +95,6 @@ static void clock_face(int slot, bool on)
 }
 static const App *current = nullptr;  // nullptr: the hub is on screen
 static lv_point_t press_at = {180, 180};
-static void smart_focus();
 static void list_for(const App *app);  // where the finger came down: the grid opens the icon under it
 
 // The folder's name over its list, so it never reads as the hub itself (wayfinding: where am I).
@@ -371,31 +370,6 @@ static void list_for(const App *app)
   }
 }
 
-// What the hub turns to when the knob wakes (user, 2026-11-16 ideas round: «розумний верх»): an agent waiting on
-// you → Claude; the first wake of the morning (06–12) → the Digest; the first of the evening (18–24) → Wrap-up.
-// Each time slot once a day, so the hub does not keep moving under a thumb.
-static void smart_focus()
-{
-  int waiting = 0;
-  for (const Agent &a : deck_all_agents()) waiting += a.bucket == "attention";
-  const App *want = nullptr;
-  if (waiting) {
-    want = &app_deck;
-  } else if (time(nullptr) > 1700000000) {
-    static int morning_day = -1, evening_day = -1;
-    time_t local = time(nullptr) + tz_offset_min() * 60;
-    struct tm t;
-    gmtime_r(&local, &t);
-    if (t.tm_hour >= 6 && t.tm_hour < 12 && morning_day != t.tm_yday) morning_day = t.tm_yday, want = &app_digest;
-    else if (t.tm_hour >= 18 && evening_day != t.tm_yday) evening_day = t.tm_yday, want = &app_wrap;
-  }
-  if (!want) return;
-  list_for(want);
-  for (int i = 0; i < APP_COUNT; i++)
-    if (APPS[i] == want) focus = i;
-  Serial.printf("hub: smart focus → %s\n", want->name);
-}
-
 static bool wake()
 {
   if (booting) {  // a touch during boot skips it
@@ -405,8 +379,7 @@ static bool wake()
   buddy_input();
   if (!buddy_is_shown()) return false;
   buddy_hide();
-  haptic_home();
-  if (!current) smart_focus();
+  haptic_home();  // the hub stays where it was: no smart focus (user, 2026-12-23 — it kept opening «Розробка»)
   hub_home();
   return true;
 }
@@ -540,8 +513,8 @@ static void fade_row(void *row, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)ro
 
 static void end_boot()
 {
-  booting = false;  // power-on always lands on the main list's top: no smart focus here — at 18:00+ it opened
-                    // «Розробка» on Wrap-up (user, 2026-12-23: «має завжди завантажувати головний екран»)
+  booting = false;  // power-on always lands on the main list's top (user, 2026-12-23: «має завжди завантажувати
+                    // головний екран»; a smart focus here opened «Розробка» on Wrap-up after 18:00)
   lv_obj_add_flag(spinner, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(boot_label, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(boot_name, LV_OBJ_FLAG_HIDDEN);
