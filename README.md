@@ -1,6 +1,8 @@
-# orca-deck
+# clawd
 
-A physical remote for Orca agents. The Mac runs several Claude Code agent
+> An unofficial personal project, not affiliated with or endorsed by Anthropic.
+
+Firmware for a desk puck (the Waveshare ESP32-S3 Knob) and a physical remote for Claude Code agents in Orca. The Mac runs several Claude Code agent
 sessions in Orca; the remote shows them, selects one, focuses it in Orca, and buzzes when an agent
 finishes or needs you.
 
@@ -9,7 +11,7 @@ row, a tap focuses that worktree in Orca, and the Taptic Engine is the beacon �
 2 for `needs you`.
 
 ```
-orca-deck/
+clawd/
 ├── protocol.md   the contract between the bridge and every client — read this first
 ├── bridge/       Hammerspoon Lua bridge on the Mac (local 7352: WebSocket + mock; remote API 7353) and the browser mock
 ├── watch/        SwiftUI watchOS app
@@ -47,7 +49,7 @@ orca-deck/
 
 ```bash
 # load / reload
-hs -c 'dofile("/Users/floatrx/Projects/Floatrx/orca-deck/bridge/bridge.lua")' </dev/null
+hs -c 'dofile("/Users/floatrx/Projects/Floatrx/clawd/bridge/bridge.lua")' </dev/null
 # stop
 hs -c 'deckBridge.stop()' </dev/null
 # the browser mock
@@ -88,7 +90,7 @@ spike's server runs. To switch:
 
 ```bash
 hs -c 'orcaDeck.stop()' </dev/null      # stop the spike (port 7351)
-hs -c 'dofile("/Users/floatrx/Projects/Floatrx/orca-deck/bridge/bridge.lua")' </dev/null
+hs -c 'dofile("/Users/floatrx/Projects/Floatrx/clawd/bridge/bridge.lua")' </dev/null
 
 hs -c 'deckBridge.stop()' </dev/null    # and back
 ```

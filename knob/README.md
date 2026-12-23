@@ -66,7 +66,7 @@ click). An app is an `App` in `deck.h` plus one line in `hub.cpp`. Plan: `.work/
   write directions in words.
 
 **The apps in short:**
-- **Claude** — "Claude" everywhere on the knob (orca-deck is the repo's name). Its hub badge is Clawd on black
+- **Claude** — "Claude" everywhere on the knob (the repo was called orca-deck before it became clawd). Its hub badge is Clawd on black
   acting out the loudest state; its row reads "2 done · wk 80%". Pages below.
 - **Dictation** (Claude, hold on an agent): speak freely; a round **equalizer** (64 bars, mirrored, magenta → blue
   → cyan) follows the voice; **tap when done** — the relay has it transcribed (OpenAI `gpt-4o-transcribe`, key in

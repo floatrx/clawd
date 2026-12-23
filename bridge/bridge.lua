@@ -8,7 +8,7 @@
 ---   bridge.lua 68695f02…  index.html 70460db1… (sha256); reveal.cjs re-copied 23:05 (85cb8874…) and
 ---   go() ported from the spike's bridge.lua dbecf6b8… (runtime RPCs instead of the Cmd+1…9 search)
 ---
----   load / reload:  hs -c 'dofile("/Users/floatrx/Projects/Floatrx/orca-deck/bridge/bridge.lua")' </dev/null
+---   load / reload:  hs -c 'dofile("/Users/floatrx/Projects/Floatrx/clawd/bridge/bridge.lua")' </dev/null
 ---   stop:           hs -c 'deckBridge.stop()' </dev/null
 ---   mock:           http://localhost:7352/   floating panel: hs -c 'deckBridge.panel()' </dev/null
 ---   remote API:     http://<host>:7353/api/*  — /api/* only, never the WebSocket or the mock; the only
