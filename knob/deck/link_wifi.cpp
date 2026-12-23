@@ -271,6 +271,10 @@ static void wifi_task(void *)
     serve_requests();
     bool relay = link_alive(LINK_BLE) || link_alive(LINK_USB);
     if (relay) relay_last = millis();
+    // A live Bluetooth connection keeps Wi-Fi off even while the relay is quiet: both share one radio, and a Wi-Fi
+    // join next to a waking Mac's BLE link dropped it every 2-3 s (2026-12-09). The relay holds that connection, so a
+    // dead relay drops it too, and then the fallback starts as before.
+    if (ble_connected()) relay_last = millis();
     bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > FALLBACK_AFTER_MS;
     if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been paused for it (ota.cpp)
     radio(wanted);
