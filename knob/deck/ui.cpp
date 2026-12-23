@@ -875,7 +875,7 @@ static void run_test(const String &line)
   String verb = space < 0 ? line : line.substring(0, space);
   String arg = space < 0 ? "" : line.substring(space + 1);
   if (verb == "turn") pending_steps += arg.toInt();
-  else if (verb == "tap" || verb == "hold" || verb == "swipe" || verb == "open" || verb == "home" || verb == "saver")
+  else if (verb == "tap" || verb == "hold" || verb == "swipe" || verb == "open" || verb == "home" || verb == "saver" || verb == "eyes")
     hub_test(verb, arg);
   else if (verb == "select") {  // "select <worktree id>|<agent id>": the knob's own choice, no `go`
     int bar = arg.indexOf('|');

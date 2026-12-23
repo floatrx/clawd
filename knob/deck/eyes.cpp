@@ -1,0 +1,220 @@
+// Eyes: the screensaver's second style (user, 2026-12-23: «щоб було видно тільки очі… шайба ніби як обличчя»).
+// Two white capsules and a small mouth on black, nothing else. An emotion is a few numbers — the eye's size, how far the upper lid
+// is down, how high the lower "smile" lid has risen, where the eyes look, the colour — eased toward each frame, so a
+// new emotion needs no art. Each eye is one rounded object; its lids are black children it clips: the upper lid a
+// rect sliding down, the lower lid a wide circle rising (its round top turns the capsule into the happy ^ dome).
+// Only the eyes' own areas redraw (no full-screen motion: the panel draws ~15–20 fps over SPI).
+#include "deck.h"
+#include <math.h>
+
+#define EYE_GAP 62     // each eye's centre from the screen's centre
+#define EYE_Y -16      // the eyes' line, above the centre: room for the mouth
+#define MOUTH_Y 86     // the mouth's centre under the eyes' line
+#define FRAME_MS 33    // ~30 fps: only two small areas change
+#define EASE 0.28f     // per frame: about 150 ms to settle
+
+struct Face {
+  float w, h;     // the capsule
+  float top;      // the upper lid, 0 open … 1 shut
+  float bot;      // the lower lid's dome, 0 none … 1 shut (happy at ~0.5)
+  float x, y;     // where they look, px from rest
+  float r, g, b;  // the glow
+  float mw, mh;   // the mouth: a small capsule under the eyes (user, 2026-12-23: «додати рот»)
+  float mcut;     // a dome from above cuts it into a smile ‿, 0 none … 1 gone
+};
+
+static lv_obj_t *layer, *eye[2], *lid_top[2], *lid_bot[2], *mouth, *mouth_cut;
+static lv_obj_t *bang, *zz[3];  // an orange "!" while an agent waits on you; z z Z drifting up while nothing runs
+static Face cur, want;
+static String forced;  // "T eyes <mood>": a test holds an emotion
+static uint32_t next_blink = 0, blink_at = 0, last_frame = 0;
+static bool double_blink = false;
+
+static void colour(Face &f, uint32_t hex)
+{
+  f.r = (hex >> 16) & 0xFF, f.g = (hex >> 8) & 0xFF, f.b = hex & 0xFF;
+}
+
+// The target face for a mood at `now`: the shape plus its own motion (a bounce, a hop).
+static void target(const String &mood, uint32_t now)
+{
+  float t = now / 1000.0f;
+  // The eyes stay in place: no glances, no reading sweep (user, 2026-12-23: side-to-side looked like a shaking head).
+  // White on black since 2026-12-23 (user): the shape, the lids and the mouth carry the emotion, not a state colour.
+  if (mood == "attention") {  // wide, bouncing a little, looking at you; a small "o"
+    want = {78, 114, 0, 0, 0, -4 + 5 * sinf(t * 2 * M_PI / 0.7f), 0, 0, 0, 20, 24, 0};
+    colour(want, C_INK);
+  } else if (mood == "working") {  // narrowed, focused; a short tight line
+    want = {72, 78, 0.24f, 0, 0, 8, 0, 0, 0, 18, 6, 0};
+    colour(want, C_INK);
+  } else if (mood == "done") {  // happy ^ ^ and a smile, hopping
+    float hop = fabsf(sinf(t * M_PI / 0.55f));
+    want = {74, 96, 0, 0.66f, 0, -2 - 10 * hop, 0, 0, 0, 52, 26, 0.62f};
+    colour(want, C_INK);
+  } else if (mood == "sleep") {  // shut to a line low in the eye, breathing slowly; dim
+    want = {70, 92, 0.84f + 0.05f * sinf(t * 2 * M_PI / 4.5f), 0, 0, 12, 0, 0, 0, 14, 5, 0};
+    colour(want, 0x6E6C68);
+  } else {  // idle: calm; a short line
+    want = {64, 96, 0, 0, 0, 0, 0, 0, 0, 28, 6, 0};
+    colour(want, C_INK);
+  }
+}
+
+// The blink (the only motion of idle and working) rides on top of any open mood: the upper lid down and back in ~160 ms, now and then twice.
+static float blink_lid(const String &mood, uint32_t now)
+{
+  if (mood == "sleep") return 0;
+  if (!next_blink) next_blink = now + random(1500, 3000);
+  if (!blink_at && now >= next_blink) {
+    blink_at = now;
+    double_blink = random(0, 4) == 0;
+  }
+  if (!blink_at) return 0;
+  uint32_t dt = now - blink_at;
+  const uint32_t ONE = 160;
+  if (dt < ONE) return 1 - fabsf(1 - 2.0f * dt / ONE);
+  if (double_blink && dt >= ONE + 90 && dt < 2 * ONE + 90) return 1 - fabsf(1 - 2.0f * (dt - ONE - 90) / ONE);
+  if (dt < (double_blink ? 2 * ONE + 90 : ONE)) return 0;
+  blink_at = 0;
+  next_blink = now + (mood == "working" ? random(4000, 8000) : random(3000, 6000));
+  return 0;
+}
+
+static void ease(float &v, float to) { v += (to - v) * EASE; }
+
+static void place(float blink)
+{
+  int w = lroundf(cur.w), h = lroundf(cur.h);
+  lv_color_t glow = lv_color_make((uint8_t)cur.r, (uint8_t)cur.g, (uint8_t)cur.b);
+  float top = fmaxf(cur.top, blink);
+  for (int i = 0; i < 2; i++) {
+    lv_obj_t *e = eye[i];
+    lv_obj_set_size(e, w, h);
+    lv_obj_set_style_radius(e, min(w, h) * 0.42f, 0);
+    lv_obj_align(e, LV_ALIGN_CENTER, (i ? EYE_GAP : -EYE_GAP) + lroundf(cur.x), EYE_Y + lroundf(cur.y));
+    lv_obj_set_style_bg_color(e, glow, 0);
+    lv_obj_set_size(lid_top[i], w + 4, lroundf(top * (h + 2)));
+    lv_obj_set_pos(lid_top[i], -2, -2);
+    int dome = lroundf(w * 1.25f);  // narrower than 1.5 w: the crescent keeps legs, reads as ^
+    lv_obj_set_size(lid_bot[i], dome, dome);
+    lv_obj_set_pos(lid_bot[i], (w - dome) / 2, h - lroundf(cur.bot * h));
+  }
+  int mw = lroundf(cur.mw), mh = lroundf(cur.mh);
+  lv_obj_set_size(mouth, mw, mh);
+  lv_obj_set_style_radius(mouth, LV_RADIUS_CIRCLE, 0);
+  lv_obj_align(mouth, LV_ALIGN_CENTER, 0, EYE_Y + MOUTH_Y + lroundf(cur.y));
+  lv_obj_set_style_bg_color(mouth, glow, 0);
+  int cut = lroundf(mw * 1.25f);  // as the happy lid: narrower than the mouth's 1.5 w keeps the smile's corners up
+  lv_obj_set_size(mouth_cut, cut, cut);
+  lv_obj_set_pos(mouth_cut, (mw - cut) / 2, lroundf(cur.mcut * mh) - cut);
+}
+
+// The signs around the face: "!" over the eyes, bouncing with them; three z's rising and fading in turn.
+static void signs(const String &mood, uint32_t now)
+{
+  bool waiting = mood == "attention", asleep = mood == "sleep";
+  if (waiting) {
+    lv_obj_clear_flag(bang, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(bang, LV_ALIGN_CENTER, 0, EYE_Y - 100 + lroundf(cur.y));
+  } else {
+    lv_obj_add_flag(bang, LV_OBJ_FLAG_HIDDEN);
+  }
+  for (int i = 0; i < 3; i++) {
+    if (!asleep) {
+      lv_obj_add_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    float p = fmodf(now / 3000.0f + i / 3.0f, 1.0f);  // each z: 3 s from the eye's corner up and away
+    lv_obj_clear_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(zz[i], LV_ALIGN_CENTER, 74 + lroundf(p * 34), EYE_Y - 40 - lroundf(p * 70));
+    lv_obj_set_style_text_opa(zz[i], (lv_opa_t)(220 * sinf(p * M_PI)), 0);
+    static bool big[3] = {true, true, true};
+    if (big[i] != (p > 0.5f)) {  // grows as it rises: z → Z (set on the change only: a new font re-lays the label)
+      big[i] = p > 0.5f;
+      lv_obj_set_style_text_font(zz[i], big[i] ? &deck_bold_30 : &deck_bold_16, 0);
+      lv_label_set_text(zz[i], big[i] ? "Z" : "z");
+    }
+  }
+}
+
+void eyes_show()
+{
+  if (!layer) return;
+  lv_obj_clear_flag(layer, LV_OBJ_FLAG_HIDDEN);
+  cur.top = 1;  // they open as the saver comes up
+  next_blink = blink_at = 0;
+}
+
+void eyes_hide()
+{
+  if (layer) lv_obj_add_flag(layer, LV_OBJ_FLAG_HIDDEN);
+}
+
+void eyes_force(const String &mood) { forced = mood == "auto" ? "" : mood; }
+
+String eyes_report() { return forced.length() ? "eyes(" + forced + ")" : "eyes"; }
+
+void eyes_tick(uint32_t now, const String &mood_in)
+{
+  if (!layer || lv_obj_has_flag(layer, LV_OBJ_FLAG_HIDDEN) || now - last_frame < FRAME_MS) return;
+  last_frame = now;
+  // No tasks — no agents at all, or none working, waiting or freshly done — is sleep, with its Zzz (user, 2026-12-23).
+  // A test can still force the calm "idle" face.
+  String mood = forced.length() ? forced : mood_in == "idle" ? String("sleep") : mood_in;
+  target(mood, now);
+  ease(cur.w, want.w), ease(cur.h, want.h), ease(cur.top, want.top), ease(cur.bot, want.bot);
+  ease(cur.x, want.x), ease(cur.y, want.y), ease(cur.r, want.r), ease(cur.g, want.g), ease(cur.b, want.b);
+  ease(cur.mw, want.mw), ease(cur.mh, want.mh), ease(cur.mcut, want.mcut);
+  place(blink_lid(mood, now));
+  signs(mood, now);
+}
+
+static lv_obj_t *plain(lv_obj_t *parent, lv_color_t bg)
+{
+  lv_obj_t *o = lv_obj_create(parent);
+  lv_obj_set_style_bg_color(o, bg, 0);
+  lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(o, 0, 0);
+  lv_obj_set_style_pad_all(o, 0, 0);
+  lv_obj_set_style_radius(o, 0, 0);
+  lv_obj_clear_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+  return o;
+}
+
+void eyes_create(lv_obj_t *parent)
+{
+  lv_color_t bg = lv_color_hex(C_BG);
+  layer = plain(parent, bg);  // covers the Clawd style's widgets: LVGL then draws from this layer up
+  lv_obj_set_size(layer, 360, 360);
+  lv_obj_center(layer);
+  for (int i = 0; i < 2; i++) {
+    eye[i] = plain(layer, lv_color_hex(C_INK));
+    lid_top[i] = plain(eye[i], bg);
+    lid_bot[i] = plain(eye[i], bg);
+    lv_obj_set_style_radius(lid_bot[i], LV_RADIUS_CIRCLE, 0);
+  }
+  mouth = plain(layer, lv_color_hex(C_INK));
+  mouth_cut = plain(mouth, bg);
+  lv_obj_set_style_radius(mouth_cut, LV_RADIUS_CIRCLE, 0);
+  // The "!" is drawn, not a glyph: the 30 px font's "!" was lost next to eyes this size.
+  bang = lv_obj_create(layer);
+  lv_obj_remove_style_all(bang);
+  lv_obj_set_size(bang, 16, 62);
+  lv_obj_clear_flag(bang, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+  lv_obj_t *bar = plain(bang, lv_color_hex(C_ATTENTION)), *dot = plain(bang, lv_color_hex(C_ATTENTION));
+  lv_obj_set_size(bar, 14, 40);
+  lv_obj_set_style_radius(bar, 7, 0);
+  lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+  lv_obj_set_size(dot, 14, 14);
+  lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_add_flag(bang, LV_OBJ_FLAG_HIDDEN);
+  for (int i = 0; i < 3; i++) {
+    zz[i] = lv_label_create(layer);
+    lv_obj_set_style_text_color(zz[i], lv_color_hex(C_MUTED), 0);
+    lv_obj_add_flag(zz[i], LV_OBJ_FLAG_HIDDEN);
+  }
+  cur = {64, 96, 1, 0, 0, 0, 0xF1, 0xEF, 0xE9, 28, 6, 0};
+  place(0);
+  lv_obj_add_flag(layer, LV_OBJ_FLAG_HIDDEN);
+}

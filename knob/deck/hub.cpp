@@ -618,9 +618,12 @@ void hub_test(const String &verb, const String &arg)
     hold();
   } else if (verb == "swipe") {
     swipe(arg == "left" ? LV_DIR_LEFT : arg == "right" ? LV_DIR_RIGHT : arg == "up" ? LV_DIR_TOP : LV_DIR_BOTTOM);
-  } else if (verb == "saver") {  // "saver off|on|now"
+  } else if (verb == "saver") {  // "saver off|on|now|eyes|clawd" (the style is not saved: a test leaves it as it was)
     if (arg == "now") buddy_show_now();
+    else if (arg == "eyes" || arg == "clawd") settings.saver_eyes = arg == "eyes";
     else buddy_enable(arg != "off");
+  } else if (verb == "eyes") {  // "eyes attention|working|done|sleep|idle|auto"
+    eyes_force(arg);
   } else if (verb == "home") {
     hub_home();
   } else if (verb == "open") {

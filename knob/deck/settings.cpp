@@ -21,8 +21,8 @@ static uint32_t forget_hold_from = 0;  // when the hold on Connection began; 0: 
 #define LONG_PRESS_MS 400  // LVGL's long press fires after this: the hold began that long before hold()
 
 enum Row { ROW_LINK, ROW_WIFI, ROW_HIDE_INACTIVE, ROW_HIDE_COMPLETED, ROW_HAPTICS, ROW_SOUND, ROW_BRIGHTNESS, ROW_SAVER,
-           ROW_WIFI_ADD, ROW_ABOUT, ROW_VACATION, ROW_LANG, ROW_HUB, ROW_NIGHT };
-static const std::vector<int> SYSTEM_ROWS = {ROW_LINK, ROW_WIFI, ROW_WIFI_ADD, ROW_HUB, ROW_SAVER, ROW_HAPTICS, ROW_SOUND,
+           ROW_WIFI_ADD, ROW_ABOUT, ROW_VACATION, ROW_LANG, ROW_HUB, ROW_NIGHT, ROW_SAVER_STYLE };
+static const std::vector<int> SYSTEM_ROWS = {ROW_LINK, ROW_WIFI, ROW_WIFI_ADD, ROW_HUB, ROW_SAVER, ROW_SAVER_STYLE, ROW_HAPTICS, ROW_SOUND,
                                               ROW_BRIGHTNESS, ROW_NIGHT, ROW_LANG, ROW_VACATION, ROW_ABOUT};
 static uint32_t wifi_asked_at = 0;  // "Add the Mac's Wi-Fi" was tapped: the password is asked on the Mac
 static const uint8_t SAVER_STEPS[] = {0, 5, 10, 15, 20, 25, 30, 60};  // user, 2026-11-14
@@ -42,6 +42,7 @@ void settings_load()
   settings.lang = prefs.getUChar("lang", settings.lang);
   settings.hub_grid = prefs.getBool("hubGrid", settings.hub_grid);
   settings.night = prefs.getBool("night", settings.night);
+  settings.saver_eyes = prefs.getBool("saverEyes", settings.saver_eyes);
   prefs.end();
 }
 
@@ -84,6 +85,7 @@ static void save()
   prefs.putUChar("lang", settings.lang);
   prefs.putBool("hubGrid", settings.hub_grid);
   prefs.putBool("night", settings.night);
+  prefs.putBool("saverEyes", settings.saver_eyes);
   prefs.end();
 }
 
@@ -122,7 +124,7 @@ static String row_name(int row)
 {
   const char *NAMES[] = {L("Connection", "Зв’язок"), "Wi-Fi", L("Hide inactive", "Ховати неактивні"), L("Hide completed", "Ховати завершені"), L("Haptics", "Вібро"), L("Sound", "Звук"),
                                 L("Brightness", "Яскравість"), L("Screensaver", "Заставка"), L("Add the Mac's Wi-Fi", "Додати Wi-Fi Мака"), L("About", "Про пристрій"), L("Clawd vacation", "Відпустка Clawd"),
-                        "Мова / Language", L("Hub layout", "Вигляд хабу"), L("Night mode", "Нічний режим")};
+                        "Мова / Language", L("Hub layout", "Вигляд хабу"), L("Night mode", "Нічний режим"), L("Screensaver style", "Стиль заставки")};
   return NAMES[row];
 }
 
@@ -146,6 +148,7 @@ static String row_value(int row)
       return String(wifi_store_count()) + L(" saved · tap to add", " збережено · тап: додати");
     case ROW_BRIGHTNESS: return String(settings.brightness) + "%";
     case ROW_LANG: return settings.lang ? "English" : "Українська";
+    case ROW_SAVER_STYLE: return settings.saver_eyes ? L("eyes", "очі") : "Clawd";
     case ROW_HUB: return settings.hub_grid ? L("grid", "сітка") : L("list", "список");
     case ROW_NIGHT: return settings.night ? (night_now() ? L("on · now", "увімк · зараз") : L("00:00–10:00", "00:00–10:00")) : L("off", "вимк");
     case ROW_VACATION: return pet_vacation() ? L("time stands still", "час стоїть") : L("off", "вимкнена");  // the pet's clock frozen (pet.cpp)
@@ -254,6 +257,12 @@ void settings_page_tap()
       settings.night = !settings.night;
       save();
       settings_apply();
+      haptic_click();
+      settings_page_refresh();
+      return;
+    case ROW_SAVER_STYLE:  // two values: one tap flips them
+      settings.saver_eyes = !settings.saver_eyes;
+      save();
       haptic_click();
       settings_page_refresh();
       return;

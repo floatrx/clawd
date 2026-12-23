@@ -517,7 +517,8 @@ static void show()
 {
   shown = true;
   mood = claude_mood();
-  paint_info();
+  if (settings.saver_eyes) eyes_show();
+  else eyes_hide(), paint_info();
   lv_obj_clear_flag(page, LV_OBJ_FLAG_HIDDEN);
   lv_obj_move_foreground(page);
   banner_hide();
@@ -551,17 +552,18 @@ void buddy_tick(uint32_t now)
     return;
   }
   static uint32_t last = 0, last_mood = 0;
-  if (now - last < FRAME_MS) return;
-  last = now;
   if (now - last_mood >= 1000) {  // the agents change slowly: once a second
     last_mood = now;
     mood = claude_mood();
-    paint_info();
+    if (!settings.saver_eyes) paint_info();
   }
+  if (settings.saver_eyes) return eyes_tick(now, mood);  // its own ~30 fps; the Clawd widgets under it stay still
+  if (now - last < FRAME_MS) return;
+  last = now;
   draw(now);
 }
 
-String buddy_report() { return shown ? "buddy(" + mood + ")" : ""; }
+String buddy_report() { return shown ? (settings.saver_eyes ? eyes_report() : String("buddy")) + "(" + mood + ")" : ""; }
 
 void buddy_create()
 {
@@ -628,5 +630,6 @@ void buddy_create()
   lv_obj_set_style_text_color(zz, lv_color_hex(C_MUTED), 0);
   lv_label_set_text(zz, "z");
   lv_obj_add_flag(zz, LV_OBJ_FLAG_HIDDEN);
+  eyes_create(page);  // last: the Eyes layer covers the Clawd style's widgets
   last_input = millis();
 }

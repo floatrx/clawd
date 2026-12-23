@@ -246,6 +246,7 @@ struct Settings {
   uint8_t lang = 0;           // 0 Ukrainian · 1 English (user, 2026-11-16: «вибір мови»)
   bool hub_grid = false;      // the hub as a round-icon grid (Apple Watch-like) instead of the list
   bool night = true;          // 00:00–10:00: dim, and a done stays quiet (with Clawd's sleep)
+  bool saver_eyes = true;     // the screensaver's style: Eyes (eyes.cpp) or Clawd (user, 2026-12-23)
 };
 // The UI's words in the chosen language: L("English", "Українська").
 inline const char *L(const char *en, const char *ua) { extern Settings settings; return settings.lang ? en : ua; }
@@ -350,6 +351,14 @@ void buddy_enable(bool on);       // tests: "T saver off" keeps it away
 void buddy_show_now();
 String buddy_report();
 String claude_mood();
+
+// eyes.cpp — the screensaver's Eyes style (default): two capsules acting out claude_mood()
+void eyes_create(lv_obj_t *parent);
+void eyes_show();
+void eyes_hide();
+void eyes_tick(uint32_t now, const String &mood);
+void eyes_force(const String &mood);  // tests: "T eyes attention|working|done|sleep|idle|auto"
+String eyes_report();
 String claude_limits(bool with_reset);  // "5h 34% · wk 79%" (+ " · 1d 2h" to the week's reset); "" when unknown  // the loudest agent state: attention / working / done / idle; sleep without a link
 
 
