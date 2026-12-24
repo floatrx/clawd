@@ -34,6 +34,8 @@ static void find_bridge()
   int n = MDNS.queryService("clawd", "tcp");
   for (int i = 0; i < n; i++) {
     IPAddress ip = MDNS.address(i);
+    // The service answer can come without its A record (seen 2026-12-24: "1 found", address 0.0.0.0): ask for the host.
+    if (ip == IPAddress(0, 0, 0, 0) && MDNS.hostname(i).length()) ip = MDNS.queryHost(MDNS.hostname(i), 2000);
     if (ip == IPAddress(0, 0, 0, 0) || ip[0] == 127) continue;
     String url = "http://" + ip.toString() + ":" + String(MDNS.port(i));
     bridge_urls.erase(std::remove(bridge_urls.begin(), bridge_urls.end(), url), bridge_urls.end());

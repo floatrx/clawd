@@ -24,7 +24,8 @@ enum Row { ROW_LINK, ROW_WIFI, ROW_HIDE_INACTIVE, ROW_HIDE_COMPLETED, ROW_HAPTIC
            ROW_WIFI_ADD, ROW_ABOUT, ROW_VACATION, ROW_LANG, ROW_HUB, ROW_NIGHT, ROW_SAVER_STYLE };
 static const std::vector<int> SYSTEM_ROWS = {ROW_LINK, ROW_WIFI, ROW_WIFI_ADD, ROW_HUB, ROW_SAVER, ROW_SAVER_STYLE, ROW_HAPTICS, ROW_SOUND,
                                               ROW_BRIGHTNESS, ROW_NIGHT, ROW_LANG, ROW_VACATION, ROW_ABOUT};
-static uint32_t wifi_asked_at = 0;  // "Add the Mac's Wi-Fi" was tapped: the password is asked on the Mac
+static uint32_t wifi_asked_at = 0;  // "Add the Mac's Wi-Fi" was tapped: the Mac syncs its current network (or asks)
+static int wifi_count_at_ask = 0;  // the stored count then: a bigger one means it arrived
 static const uint8_t SAVER_STEPS[] = {0, 5, 10, 15, 20, 25, 30, 60};  // user, 2026-11-14
 static const std::vector<int> DECK_ROWS = {ROW_HIDE_INACTIVE, ROW_HIDE_COMPLETED};
 static const std::vector<int> *rows = &SYSTEM_ROWS;
@@ -144,7 +145,11 @@ static String row_value(int row)
     case ROW_HAPTICS: return settings.haptics ? String(settings.haptics) + "/3" : L("off", "вимк");
     case ROW_SOUND: return settings.sound == 0 ? L("off", "вимк") : settings.sound == 1 ? L("quiet", "тихо") : L("on", "увімк");
     case ROW_WIFI_ADD:
-      if (wifi_asked_at && millis() - wifi_asked_at < 30000) return L("type the password on the Mac", "введи пароль на Маку");
+      // The Mac reads its current network and the keychain password (an admin prompt there), else asks to type it.
+      if (wifi_asked_at && millis() - wifi_asked_at < 90000) {
+        if (wifi_store_count() > wifi_count_at_ask) return L("added ✓", "додано ✓");
+        return L("confirm on the Mac…", "підтверди на Маку…");
+      }
       return String(wifi_store_count()) + L(" saved · tap to add", " збережено · тап: додати");
     case ROW_BRIGHTNESS: return String(settings.brightness) + "%";
     case ROW_LANG: return settings.lang ? "English" : "Українська";
@@ -280,11 +285,12 @@ void settings_page_tap()
       lv_timer_create([](lv_timer_t *) { ESP.restart(); }, 700, NULL);
       return;
     }
-    case ROW_WIFI_ADD: {  // the bridge asks the password in a dialog on the Mac; the W line brings the network here
+    case ROW_WIFI_ADD: {  // the bridge syncs the Mac's current network (or asks for it); the W line brings it here
       JsonDocument cmd;
       cmd["cmd"] = "wifi_add";
       push_command(cmd);
       wifi_asked_at = millis();
+      wifi_count_at_ask = wifi_store_count();
       haptic_click();
       settings_page_refresh();
       return;

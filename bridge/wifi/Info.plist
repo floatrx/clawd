@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.floatrx.clawd.wifi</string>
+  <key>CFBundleName</key><string>Clawd Wi-Fi</string>
+  <key>CFBundleExecutable</key><string>current-network</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+  <key>NSLocationUsageDescription</key><string>macOS shows the current Wi-Fi network's name only to apps with Location access. The knob uses it to join the same network.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>macOS shows the current Wi-Fi network's name only to apps with Location access. The knob uses it to join the same network.</string>
+</dict></plist>

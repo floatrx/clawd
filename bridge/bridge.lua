@@ -854,40 +854,75 @@ local function wifiNetworks()
   return core.wifiOf(ok and doc or nil)
 end
 
---- cmd "wifi_add" (the knob's Settings → "Add the Mac's Wi-Fi"): asks on the Mac, in Hammerspoon's own dialogs, for
---- the network (prefilled when macOS tells it: Location Services for Hammerspoon) and its password (a secure field),
---- then writes wifi.json (mode 600). The relay's next W line takes it to the knob. Neither goes to the trail.
+local WIFI_APP = os.getenv("HOME") .. "/.config/orca-deck/bin/Clawd Wi-Fi.app"
+local WIFI_PICK_FILE = os.getenv("HOME") .. "/.config/orca-deck/wifi-current.json"
+
+--- Writes the network first in wifi.json (mode 600); the relay's next W line takes it to the knob. Returns a problem.
+local function wifiSave(ssid, pass)
+  local current = select(2, pcall(hs.json.decode, readFile(WIFI_FILE) or ""))
+  local list, why = core.wifiWith(type(current) == "table" and current or {}, ssid, pass)
+  if not list then return why end
+  local file = io.open(WIFI_FILE, "w")
+  if not file then return "cannot write wifi.json" end
+  file:write(hs.json.encode(list, true))
+  file:close()
+  os.execute("chmod 600 '" .. WIFI_FILE .. "'")
+  return nil
+end
+
+--- The typed route: Hammerspoon's own dialogs for the network (prefilled when known) and its password (a secure field).
+local function wifiAskTyped(ssid)
+  hs.focus()
+  local button, typed = hs.dialog.textPrompt("Knob: add a Wi-Fi network",
+    "The network for the knob (2.4 GHz).", ssid or "", "Next", "Cancel")
+  if button ~= "Next" then return "cancelled" end
+  ssid = typed:match("^%s*(.-)%s*$")
+  local saved, pass = hs.dialog.textPrompt("Knob: Wi-Fi password", "For \"" .. ssid .. "\". It stays on this Mac and the knob.",
+    "", "Save", "Cancel", true)
+  if saved ~= "Save" then return "cancelled" end
+  local why = wifiSave(ssid, pass)
+  if why then hs.dialog.blockAlert("Knob: not saved", why) end
+  return why
+end
+
+--- cmd "wifi_add" (the knob's Settings → "Add the Mac's Wi-Fi"): syncs the Mac's current network with nothing typed
+--- (.work/plans/knob-wifi-auto.md § A). Clawd Wi-Fi.app (bridge/wifi/) reads the SSID (Location access) and its password
+--- from the System keychain (macOS asks for an admin password). When it cannot, the typed dialogs open, prefilled with
+--- the SSID if it got one. Neither the name nor the password goes to the trail.
 local function wifiAdd()
   if deckBridge.wifiAsking then return "the Mac is asking already" end
   deckBridge.wifiAsking = true
-  hs.timer.doAfter(0.2, function()  -- the dialogs are modal: never inside the HTTP answer
-    local ok, problem = pcall(function()
-      hs.focus()
-      local ssid = hs.wifi.currentNetwork()
-      local button, typed = hs.dialog.textPrompt("Knob: add a Wi-Fi network",
-        "The network for the knob (2.4 GHz). macOS hides the current one's name from Hammerspoon unless it may use Location Services.",
-        ssid or "", "Next", "Cancel")
-      if button ~= "Next" then return "cancelled" end
-      ssid = typed:match("^%s*(.-)%s*$")
-      local saved, pass = hs.dialog.textPrompt("Knob: Wi-Fi password", "For \"" .. ssid .. "\". It stays on this Mac and the knob.",
-        "", "Save", "Cancel", true)
-      if saved ~= "Save" then return "cancelled" end
-      local current = select(2, pcall(hs.json.decode, readFile(WIFI_FILE) or ""))
-      local list, why = core.wifiWith(type(current) == "table" and current or {}, ssid, pass)
-      if not list then
-        hs.dialog.blockAlert("Knob: not saved", why)
-        return why
-      end
-      local file = io.open(WIFI_FILE, "w")
-      if not file then return "cannot write wifi.json" end
-      file:write(hs.json.encode(list, true))
-      file:close()
-      os.execute("chmod 600 '" .. WIFI_FILE .. "'")
-      return nil
-    end)
+  local function finish(problem)
     deckBridge.wifiAsking = false
-    trail("wifi_add → " .. (not ok and tostring(problem) or problem or "saved"))
-  end)
+    trail("wifi_add → " .. (problem or "saved"))
+  end
+  local function typed(ssid)
+    hs.timer.doAfter(0.2, function()  -- the dialogs are modal: never inside a callback that must return
+      local ok, problem = pcall(wifiAskTyped, ssid)
+      finish(not ok and tostring(problem) or problem)
+    end)
+  end
+  if not hs.fs.attributes(WIFI_APP) then
+    typed(nil)
+    return nil
+  end
+  os.remove(WIFI_PICK_FILE)
+  local task = hs.task.new("/usr/bin/open", function()
+    local ok, doc = pcall(hs.json.decode, readFile(WIFI_PICK_FILE) or "")
+    os.remove(WIFI_PICK_FILE)  -- it held the password
+    if ok and type(doc) == "table" and doc.ok == true and type(doc.ssid) == "string" and type(doc.pass) == "string" then
+      local why = wifiSave(doc.ssid, doc.pass)
+      if not why then
+        hs.alert.show("Knob: Wi-Fi network saved" .. (doc.band == "5" and " · the Mac is on 5 GHz: the knob joins it where it also runs on 2.4 GHz" or ""), 3)
+        return finish(nil)
+      end
+      trail("wifi_add: helper network not saved: " .. why)
+    else
+      trail("wifi_add: helper → " .. tostring(ok and type(doc) == "table" and doc.error or "no answer") .. ", asking typed")
+    end
+    typed(ok and type(doc) == "table" and type(doc.ssid) == "string" and doc.ssid or nil)
+  end, { "-g", "-W", WIFI_APP, "--args", "--out", WIFI_PICK_FILE, "--password" })
+  if not task or not task:start() then typed(nil) end
   return nil
 end
 
@@ -1112,7 +1147,7 @@ function deckBridge.stop()
   for _, timer in ipairs(deckBridge.timers) do timer:stop() end
   if deckBridge.server then deckBridge.server:stop() end
   if deckBridge.remote then deckBridge.remote:stop() end
-  if deckBridge.bonjour then deckBridge.bonjour:unpublish() end
+  if deckBridge.bonjour then deckBridge.bonjour:stop() end
   deckBridge.server, deckBridge.remote, deckBridge.bonjour = nil, nil, nil
   return "orca-deck bridge stopped"
 end
