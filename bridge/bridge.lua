@@ -952,6 +952,64 @@ local function ack(cmd, problem, note)
 end
 
 --- Runs one client command (both transports) and returns its ack.
+-- Remote mode (.work/plans/knob-remote.md): the tunnel's base URL for the knob's W line, read from cloudflared's config —
+-- never compiled into the knob, never in the repo.
+local function tunnelURL()
+  local config = readFile(os.getenv("HOME") .. "/.cloudflared/config.yml") or ""
+  local host = config:match("hostname:%s*([%w%.%-]+)")
+  return host and ("https://" .. host) or nil
+end
+
+-- A remote dictation: the knob POSTs its ADPCM recording (signed), knob/knob_dictation.py transcribes it with the relay's
+-- code, the knob polls GET /api/voice?id= for the text and sends it as it does after a BLE dictation. Text never logged.
+local VOICE_DIR = CONFIG_DIR .. "/voice"
+local DICTATION_PY = DIR .. "../knob/knob_dictation.py"
+deckBridge.voices = deckBridge.voices or {}
+deckBridge.voiceSeq = deckBridge.voiceSeq or 0
+
+local function startVoice(audio)
+  if type(audio) ~= "string" or #audio < 800 or #audio > 600000 then return nil, "the recording must be 0.1–75 s" end
+  hs.fs.mkdir(VOICE_DIR)
+  deckBridge.voiceSeq = deckBridge.voiceSeq + 1
+  local id = tostring(deckBridge.voiceSeq)
+  local path = VOICE_DIR .. "/" .. id .. ".adpcm"
+  local file = io.open(path, "wb")
+  if not file then return nil, "cannot write the recording" end
+  file:write(audio)
+  file:close()
+  local now = hs.timer.secondsSinceEpoch()
+  for old, voice in pairs(deckBridge.voices) do  -- forget results nobody fetched
+    if now - voice.at > 600 then deckBridge.voices[old] = nil end
+  end
+  deckBridge.voices[id] = { at = now }
+  local started = now
+  local task = hs.task.new("/usr/bin/python3", function(_, out)
+    os.remove(path)
+    local ok, result = pcall(hs.json.decode, out or "")
+    local voice = deckBridge.voices[id] or { at = started }
+    voice.done = true
+    if ok and type(result) == "table" and type(result.text) == "string" then voice.text = result.text
+    else voice.error = ok and type(result) == "table" and tostring(result.error) or "transcription failed" end
+    deckBridge.voices[id] = voice
+    trail(string.format("voice %s (%.1f s) → %s in %.1f s", id, #audio * 2 / 16000,
+      voice.error or (utf8.len(voice.text) or #voice.text) .. " chars", hs.timer.secondsSinceEpoch() - started))
+  end, { "-I", DICTATION_PY, path })
+  if not task or not task:start() then
+    os.remove(path)
+    deckBridge.voices[id] = nil
+    return nil, "cannot start the transcription"
+  end
+  return id
+end
+
+--- cmd "stay_awake" {on}: keeps the Mac from idle sleep while the knob may work remotely (the display may sleep).
+local function stayAwake(message)
+  local on = message.on == true
+  hs.caffeinate.set("systemIdle", on, true)
+  trail("stay awake " .. (on and "on" or "off"))
+  return nil
+end
+
 local function run(message, via)
   local cmd = message.cmd
   local front = hs.application.frontmostApplication()
@@ -990,6 +1048,8 @@ local function run(message, via)
     return ack(cmd, meetingCommand(message))
   elseif cmd == "app" then
     return ack(cmd, deckBridge.feeds.command(message))
+  elseif cmd == "stay_awake" then
+    return ack(cmd, stayAwake(message), message.on == true and "the Mac stays awake" or "the Mac may sleep")
   elseif cmd == "wifi_add" then
     local problem = wifiAdd()
     return ack(cmd, problem, problem == nil and "asking on the Mac" or nil)
@@ -1047,6 +1107,16 @@ local function apiRoutes(method, route, query, headers, body, from)
     return json(200, meetingsStatus())
   elseif method == "GET" and route == "/api/feeds" then
     return json(200, { v = core.PROTOCOL, feeds = deckBridge.feeds.all() })
+  elseif method == "POST" and route == "/api/voice" then
+    local id, problem = startVoice(body)
+    if not id then return json(400, { error = problem }) end
+    return json(202, { id = id })
+  elseif method == "GET" and route == "/api/voice" then
+    local voice = deckBridge.voices[query.id or ""]
+    if not voice then return json(404, { error = "unknown recording" }) end
+    if not voice.done then return json(200, { pending = true }) end
+    deckBridge.voices[query.id] = nil  -- one read: the text does not linger on the Mac
+    return json(200, voice.error and { error = voice.error } or { text = voice.text })
   elseif method == "GET" and route == "/api/agent" then
     local detail = agentDetail(query.id)
     if not detail then return json(404, { error = "unknown agent" }) end
@@ -1071,6 +1141,8 @@ end
 -- A knob signs each Wi-Fi request with its key and never holds the bridge token. Mode 600; never in the trail.
 local DEVICES_FILE = CONFIG_DIR .. "/devices.json"
 deckBridge.nonces = deckBridge.nonces or {}
+deckBridge.rates = deckBridge.rates or {}
+deckBridge.remoteAt = deckBridge.remoteAt or {}
 
 local function knobDevices()
   local raw = readFile(DEVICES_FILE)
@@ -1127,6 +1199,27 @@ local function onApi(method, route, query, headers, body, target)
     end
     device, key = id, devices[id]
     if math.random(50) == 1 then core.pruneNonces(deckBridge.nonces, now) end
+    -- A signed knob gets at most 300 requests a minute (it polls ~2 a second): a runaway or a stolen key cannot flood Orca.
+    local rate = deckBridge.rates[id]
+    if not rate or now - rate.start >= 60 then rate = { start = now, n = 0 } end
+    rate.n = rate.n + 1
+    deckBridge.rates[id] = rate
+    if rate.n > 300 then return json(429, { error = "too many requests" }) end
+    -- Through the tunnel (Cloudflare adds Cf-Ray): tell the owner once per remote session, so a stranger's use shows up.
+    if core.header(headers, "Cf-Ray") then
+      if now - (deckBridge.remoteAt[id] or 0) > 1800 then
+        local country = core.header(headers, "Cf-Ipcountry") or "?"
+        local notify = hs.task.new(os.getenv("HOME") .. "/.claude/tg-send.sh", nil,
+          { "🛰 <b>Clawd</b>: шайба " .. id .. " на зв’язку віддалено (" .. country .. ")" })
+        if notify then
+          notify:setEnvironment({ HOME = os.getenv("HOME"),
+            PATH = os.getenv("HOME") .. "/Library/pnpm/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" })
+          notify:start()
+        end
+        trail("knob " .. id .. " remote session from " .. country)
+      end
+      deckBridge.remoteAt[id] = now
+    end
   end
   local out, code, outHeaders = apiRoutes(method, route, query, headers, body, from)
   if not device or route == "/api/firmware" then return out, code, outHeaders end  -- the image: its md5 came over BLE
@@ -1148,7 +1241,7 @@ local function onLocalRequest(method, target, headers, body)
   local route, query = core.parseTarget(target)
   if method == "GET" and route == "/api/wifi" then
     if not core.authorized(headers, deckBridge.config.token) then return json(401, { error = "unauthorized" }) end
-    return json(200, { v = core.PROTOCOL, networks = wifiNetworks(), lan = deckBridge.lanURLs })
+    return json(200, { v = core.PROTOCOL, networks = wifiNetworks(), lan = deckBridge.lanURLs, remote = tunnelURL() })
   end
   if method == "POST" and route == "/api/enrol" then  -- localhost only: a key never arrives over the LAN or the tunnel
     if not core.authorized(headers, deckBridge.config.token) then return json(401, { error = "unauthorized" }) end
