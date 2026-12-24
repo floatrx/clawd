@@ -3,10 +3,15 @@
 #include "deck.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <ESPmDNS.h>
 #include <algorithm>
 #include "secrets.h"
 
 #define FALLBACK_AFTER_MS 10000
+// Until the first BLE / USB link since boot, the fallback comes sooner: at boot BLE connects in ~2-6 s when the Mac is
+// near (relay log, 2026-12-24), so 6 s does not race it. After any link the 10 s stay: a reconnect takes ~3 s and a
+// Wi-Fi join next to it dropped BLE (2026-12-09). .work/plans/knob-wifi-auto.md § C.
+#define BOOT_FALLBACK_MS 6000
 #define FAILS_TO_REPORT 3  // a weak signal breaks single polls; report only after this many in a row
 
 static int fails_in_row = 0;
@@ -17,12 +22,35 @@ static String ssid, pass;
 static std::vector<String> bridge_urls;
 static size_t url_at = 0;  // the bridge address in use; a failed poll moves to the next
 static bool radio_on = false;
+static bool mdns_on = false;
+
+// The bridge publishes `_clawd._tcp` (bridge.lua, .work/plans/knob-wifi-auto.md § B): ask the network for it, so a
+// Mac whose IP changed since the last BLE session is still found. The found URL goes first; the stored LAN list and
+// BRIDGE_URL stay behind it. Blocks this task for up to ~3 s; the address is never logged.
+static void find_bridge()
+{
+  if (!mdns_on) mdns_on = MDNS.begin("clawd-knob");
+  if (!mdns_on) return;
+  int n = MDNS.queryService("clawd", "tcp");
+  for (int i = 0; i < n; i++) {
+    IPAddress ip = MDNS.address(i);
+    if (ip == IPAddress(0, 0, 0, 0) || ip[0] == 127) continue;
+    String url = "http://" + ip.toString() + ":" + String(MDNS.port(i));
+    bridge_urls.erase(std::remove(bridge_urls.begin(), bridge_urls.end(), url), bridge_urls.end());
+    bridge_urls.insert(bridge_urls.begin(), url);
+    url_at = 0;
+    Serial.println("wifi: bridge via mdns");
+    return;
+  }
+  Serial.printf("wifi: no bridge on mdns (%d found)\n", n);
+}
 
 static void poll_failed(const String &why)
 {
   Serial.printf("wifi poll failed: %s\n", why.c_str());
   if (bridge_urls.size() > 1) url_at = (url_at + 1) % bridge_urls.size();  // the Mac may have another address here
   if (++fails_in_row >= FAILS_TO_REPORT) set_status(false, why);
+  if (fails_in_row == FAILS_TO_REPORT) find_bridge();  // the Mac may have a new address: ask the network once
 }
 
 // The Wi-Fi app's requests (LVGL task → this task, which alone drives the radio): a scan, or a trial join with a typed
@@ -142,6 +170,16 @@ static String wifi_problem()
   }
 }
 
+// For the OTA's failure line: joined (then the bridge did not answer) or the stack's last disconnect reason. No SSID.
+String wifi_join_state()
+{
+  if (WiFi.status() == WL_CONNECTED) return "joined, the bridge did not answer";
+  if (!wifi_reason) return "no join yet";
+  if (wifi_reason == WIFI_REASON_NO_AP_FOUND) return "network not found on 2.4 GHz";
+  return "reason " + String(wifi_reason) + (wifi_reason == WIFI_REASON_AUTH_FAIL || wifi_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                                                    wifi_reason == WIFI_REASON_HANDSHAKE_TIMEOUT ? " (password?)" : "");
+}
+
 // The strongest network on the air that the store knows (by name or by its 2.4 GHz twin); none seen: the first stored.
 static void pick_network()
 {
@@ -251,6 +289,7 @@ static void radio(bool on)
     WiFi.begin(ssid.c_str(), pass.c_str());
   } else {
     Serial.println("wifi: off");
+    if (mdns_on) MDNS.end(), mdns_on = false;
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     xSemaphoreTake(shared_mux, portMAX_DELAY);
@@ -266,7 +305,7 @@ static void wifi_task(void *)
     if (reason != WIFI_REASON_STA_LEAVING && reason != WIFI_REASON_ASSOC_LEAVE) wifi_reason = reason;
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   uint32_t relay_last = millis(), last_poll = 0, last_detail = 0, lost_at = 0;
-  bool joined = false;
+  bool joined = false, linked_once = false;
   for (;;) {
     serve_requests();
     bool relay = link_alive(LINK_BLE) || link_alive(LINK_USB);
@@ -275,7 +314,9 @@ static void wifi_task(void *)
     // join next to a waking Mac's BLE link dropped it every 2-3 s (2026-12-09). The relay holds that connection, so a
     // dead relay drops it too, and then the fallback starts as before.
     if (ble_connected()) relay_last = millis();
-    bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > FALLBACK_AFTER_MS;
+    if (relay || ble_connected()) linked_once = true;
+    uint32_t after = linked_once ? FALLBACK_AFTER_MS : BOOT_FALLBACK_MS;
+    bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > after;
     if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been paused for it (ota.cpp)
     radio(wanted);
     if (!wanted) {
@@ -313,6 +354,7 @@ static void wifi_task(void *)
       xSemaphoreTake(shared_mux, portMAX_DELAY);
       shared.link = LINK_WIFI;
       xSemaphoreGive(shared_mux);
+      find_bridge();
     }
     if (ota_wanted()) {
       ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);

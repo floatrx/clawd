@@ -232,6 +232,7 @@ struct WifiScanItem {
   int rssi;
   bool open;
 };
+String wifi_join_state();                         // why the Wi-Fi link is not up (English, for L lines)
 void wifi_request_scan();                          // the Wi-Fi app → the Wi-Fi task
 uint32_t wifi_scan_take(std::vector<WifiScanItem> &out);  // the last scan; its version (0: none yet)
 void wifi_request_try(const String &ssid, const String &pass);

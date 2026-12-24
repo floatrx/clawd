@@ -1112,7 +1112,8 @@ function deckBridge.stop()
   for _, timer in ipairs(deckBridge.timers) do timer:stop() end
   if deckBridge.server then deckBridge.server:stop() end
   if deckBridge.remote then deckBridge.remote:stop() end
-  deckBridge.server, deckBridge.remote = nil, nil
+  if deckBridge.bonjour then deckBridge.bonjour:unpublish() end
+  deckBridge.server, deckBridge.remote, deckBridge.bonjour = nil, nil, nil
   return "orca-deck bridge stopped"
 end
 
@@ -1138,6 +1139,19 @@ end
 
 listen("server", PORT, "localhost", onLocalRequest, onMessage)
 listen("remote", REMOTE_PORT, not deckBridge.lan and "localhost" or nil, onRemoteRequest)
+
+-- The knob finds the bridge on any network by mDNS (.work/plans/knob-wifi-auto.md § B): `_clawd._tcp` on the
+-- remote port. The record carries no secret; the bearer token still guards /api/*. Only while 7353 is on the LAN.
+if deckBridge.lan then
+  local ok, service = pcall(hs.bonjour.service.new, "clawd-bridge", "_clawd._tcp", REMOTE_PORT)
+  if ok and service then
+    deckBridge.bonjour = service:publish(true, function(_, message, problem)
+      if message == "error" then trail("mdns: publish failed " .. tostring(problem)) end
+    end)
+  else
+    trail("mdns: cannot create the service")
+  end
+end
 
 return string.format("orca-deck bridge starting: local http://localhost:%d/, remote API %s:%d", PORT,
   deckBridge.lan and "all interfaces" or "localhost", REMOTE_PORT)

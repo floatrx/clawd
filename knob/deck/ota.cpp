@@ -163,7 +163,7 @@ void ota_tick(uint32_t now)
       }
     }
   }
-  if (wanted && progress == 0 && now - offered_at > JOIN_WITHIN_MS) finish("L ota failed: no Wi-Fi join in 60 s");
+  if (wanted && progress == 0 && now - offered_at > JOIN_WITHIN_MS) finish("L ota failed: no Wi-Fi join in 60 s · " + wifi_join_state());
   if (image_ready) write_step();
   if (!layer) return;
   int p = progress;
