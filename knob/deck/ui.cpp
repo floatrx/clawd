@@ -9,6 +9,7 @@
 #include "bidi_switch_knob.h"
 #include "sound.h"
 #include "mbedtls/base64.h"
+#include "dial.h"
 
 #define KNOB_PIN_A 8
 #define KNOB_PIN_B 7
@@ -18,7 +19,6 @@
 #define DOUBLE_TAP_MS 260    // a tap waits this long to see whether it becomes a double tap
 
 #define MAX_DOTS 48
-#define RING_SIZE 330  // the workspaces' arcs, inside the halo (356) — one arc a workspace, as PR Radar
 
 // LVGL-task state.
 static std::vector<Worktree> all_worktrees, worktrees;  // the bridge's list, and the visible one
@@ -30,23 +30,11 @@ static std::map<String, String> picked_agent;  // worktree id → agent picked b
 static std::map<String, String> last_bucket;   // agent id → bucket, for the done / needs-you buzz
 static volatile int pending_steps = 0;
 
-static lv_obj_t *dots[MAX_DOTS];  // arcs since 2026-11-14 (user: PR Radar's arcs look much nicer than dots)
-static bool dot_attention[MAX_DOTS];  // its lead agent needs you: the arc pulses
-static lv_color_t dot_color[MAX_DOTS];  // the arc's full colour; dimmed by mixing with black, never by opacity:
-// a translucent rounded arc draws its end caps over its own ends, and the double blend left bright dots there (2026-12-23)
-static lv_color_t dot_dim(int i, lv_opa_t opa) { return lv_color_mix(dot_color[i], lv_color_black(), opa); }
-static int dot_count = 0;
-static String dot_ids;
-static lv_obj_t *comet;
-static String motion_bucket;  // the bucket of the agent on screen, for the comet and the sonar
-static lv_obj_t *halo, *summary, *state_label, *name_label, *meta_label, *detail_label, *counter_label, *status_label;
+static int dot_count = 0;  // workspaces on the dial (dial.cpp draws it since 2026-12-24)
+static lv_obj_t *summary, *state_label, *name_label, *meta_label, *detail_label, *counter_label, *status_label;
 // Motion added 2026-11-14 (user: «анімації … щоб виглядало симпатичніше», all four picked):
 static float dial_pos = 0;          // the dial's turn, in workspaces: eases to index_shown, so the arcs slide
 static int dial_count = 0;
-#define AURA_DISCS 3
-static lv_obj_t *aura[AURA_DISCS];  // a soft glow in the state's colour behind the card, breathing
-static lv_color_t aura_from, aura_now;
-static uint32_t aura_target = C_IDLE, aura_since = 0;
 static lv_obj_t *bloom, *check;     // a done: a green ring blooms out and a tick draws itself
 static lv_point_t check_pts[3];
 static lv_obj_t *fly;               // a sent text flies up and away
@@ -212,50 +200,6 @@ static int next_waiting(int current, const String &excluding, String &agent_out)
 
 // ---- rendering ----
 
-static void build_dots()
-{
-  String ids;
-  for (const Worktree &w : worktrees) ids += w.id + "|";
-  if (ids == dot_ids) return;
-  dot_ids = ids;
-  int n = min((int)worktrees.size(), MAX_DOTS);
-  for (int i = 0; i < MAX_DOTS; i++) {
-    if (i < n && !dots[i]) {
-      lv_obj_t *a = dots[i] = lv_arc_create(lv_scr_act());
-      lv_obj_set_size(a, RING_SIZE, RING_SIZE);
-      lv_obj_center(a);
-      lv_obj_remove_style(a, NULL, LV_PART_KNOB);
-      lv_obj_remove_style(a, NULL, LV_PART_INDICATOR);
-      lv_obj_clear_flag(a, LV_OBJ_FLAG_CLICKABLE);
-      lv_obj_set_style_arc_rounded(a, true, LV_PART_MAIN);
-      lv_obj_move_background(a);
-    }
-    if (dots[i]) {
-      if (i < n) lv_obj_clear_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
-      else lv_obj_add_flag(dots[i], LV_OBJ_FLAG_HIDDEN);
-    }
-  }
-  dot_count = n;
-}
-
-// The dial turns so the chosen workspace sits at 12 o'clock; dial_pos slides there (motion()).
-static void place_dots()
-{
-  // One arc a workspace, the chosen one centred at 12 o'clock; LVGL's 0° is 3 o'clock, clockwise.
-  float span = dot_count ? 360.0f / dot_count : 360;
-  int gap = dot_count > 1 ? 6 : 0;
-  for (int i = 0; i < dot_count; i++) {
-    if (dot_count == 1) {
-      lv_arc_set_bg_angles(dots[i], 0, 360);
-      continue;
-    }
-    float mid = 270 + (i - dial_pos) * span;
-    int start = ((int)lroundf(mid - span / 2 + gap / 2.0f) % 360 + 360) % 360;
-    int end = ((int)lroundf(mid + span / 2 - gap / 2.0f) % 360 + 360) % 360;
-    lv_arc_set_bg_angles(dots[i], start, end);
-  }
-}
-
 static void bloom_start();
 
 static void render()
@@ -275,23 +219,22 @@ static void render()
   if (done) sum += String(sum.length() ? " · " : "") + done + L(" DONE", " ГОТОВО");
   set_text(summary, sum.length() ? sum : (n ? L("ALL QUIET", "ВСЕ ТИХО") : L("NO WORKSPACES", "НЕМАЄ ПРОЄКТІВ")));
 
-  build_dots();
+  dot_count = min(n, MAX_DOTS);
   if (dial_count != dot_count) {  // a new list: no slide from a stale place
     dial_count = dot_count;
     dial_pos = index_shown;
   }
+  static DialSector sectors[MAX_DOTS];
   for (int i = 0; i < dot_count; i++) {
     const Worktree &w = worktrees[i];
-    const Agent *lead = lead_agent(w);
+    // The chosen sector moves with the agent on screen; the others with their lead agent.
+    const Agent *lead = i == index_shown ? shown_agent(w) : lead_agent(w);
     String bucket = lead ? lead->bucket : "idle";
-    bool sel = i == index_shown;
-    bool empty = w.agents.empty();
-    lv_obj_set_style_arc_width(dots[i], sel ? 16 : empty ? 4 : 8, LV_PART_MAIN);
-    dot_color[i] = empty ? lv_color_hex(0x444444) : lv_color_hex(color_of(bucket));
-    lv_obj_set_style_arc_color(dots[i], dot_dim(i, sel ? LV_OPA_COVER : LV_OPA_50), LV_PART_MAIN);
-    dot_attention[i] = bucket == "attention";
+    sectors[i].color = color_of(bucket);
+    sectors[i].kind = w.agents.empty() ? DIAL_EMPTY : bucket == "attention" ? DIAL_ATTENTION : bucket == "working" ? DIAL_WORKING
+                      : bucket == "done" ? DIAL_DONE : DIAL_IDLE;
   }
-  place_dots();
+  dial_set(sectors, dot_count, index_shown);
 
   if (!n) {
     set_text(state_label, "");
@@ -306,14 +249,6 @@ static void render()
   const Agent *a = shown_agent(w);
   String bucket = a ? a->bucket : "idle";
   lv_color_t c = lv_color_hex(color_of(bucket));
-  lv_obj_set_style_arc_color(halo, c, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(comet, c, LV_PART_INDICATOR);
-  motion_bucket = bucket;
-  if (color_of(bucket) != aura_target) {  // the glow cross-fades to the new state's colour
-    aura_from = aura_now;
-    aura_target = color_of(bucket);
-    aura_since = millis();
-  }
   lv_obj_set_style_text_color(state_label, c, 0);
   set_text(state_label, !a ? L("NO AGENTS", "НЕМАЄ АГЕНТІВ") : bucket == "attention" ? L("NEEDS YOU", "ЧЕКАЄ НА ТЕБЕ") : bucket == "working" ? L("WORKING", "ПРАЦЮЄ") : bucket == "done" ? L("DONE", "ГОТОВО") : L("IDLE", "ПРОСТОЮЄ"));
   set_text(name_label, ui_title(w));
@@ -564,7 +499,7 @@ bool deck_open_first_waiting()
   return false;
 }
 
-// ---- motion (Apex: comet while working, sonar while it needs you, one calm swap per crown step) ----
+// ---- motion (the living dial is dial.cpp; one calm swap per crown step) ----
 
 static void bloom_step(void *, int32_t v)  // 0…1000: the ring grows from the card out past the rim and fades
 {
@@ -654,55 +589,11 @@ static void motion(uint32_t now)
       float dt = min(0.05f, (now - last_slide) / 1000.0f);
       dial_pos += fabsf(delta) < 0.004f ? delta : delta * fminf(1.0f, dt * 14);
       dial_pos = fmodf(dial_pos + dot_count, dot_count);
-      if (main_page) place_dots();
     }
   }
   last_slide = now;
 
-  // The aura, 15 fps, main page only (covered, it would make the page above redraw).
-  static uint32_t last_aura = 0;
-  if (main_page && now - last_aura >= 66) {
-    last_aura = now;
-    float t = fminf(1.0f, (now - aura_since) / 600.0f);
-    aura_now = lv_color_mix(lv_color_hex(aura_target), aura_from, (uint8_t)(255 * t));
-    float strength = motion_bucket == "attention" ? 1.0f : motion_bucket == "working" ? 0.8f : motion_bucket == "done" ? 0.6f : 0.25f;
-    float period = motion_bucket == "attention" ? 1600.0f : 4200.0f;
-    float breath = 0.7f + 0.3f * sinf(now / period * 2 * M_PI);
-    for (int k = 0; k < AURA_DISCS; k++) {
-      float drift = now / 9000.0f * 2 * M_PI + k * 2.1f;
-      int r = 6 + 3 * k;
-      lv_obj_align(aura[k], LV_ALIGN_CENTER, (int)(r * cosf(drift)), (int)(r * sinf(drift)) - 20);
-      lv_obj_set_style_bg_color(aura[k], aura_now, 0);
-      lv_obj_set_style_bg_opa(aura[k], (lv_opa_t)((10 + 6 * k) * strength * breath), 0);
-    }
-  }
-
-  static uint32_t last = 0;
-  if (now - last < 33) return;
-  last = now;
-  bool working = main_page && motion_bucket == "working";
-  if (working) {
-    lv_obj_clear_flag(comet, LV_OBJ_FLAG_HIDDEN);
-    lv_arc_set_rotation(comet, (now / 8) % 360);  // one lap in ~2.9 s
-  } else {
-    lv_obj_add_flag(comet, LV_OBJ_FLAG_HIDDEN);
-  }
-  if (main_page && motion_bucket == "attention") {
-    float phase = (now % 1100) / 1100.0f;  // the spike's halo pulse: 1.1 s
-    lv_obj_set_style_arc_opa(halo, LV_OPA_30 + (lv_opa_t)(LV_OPA_70 * (0.5f + 0.5f * cosf(phase * 2 * M_PI))), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(halo, 3 + (int)(3 * (0.5f - 0.5f * cosf(phase * 2 * M_PI))), LV_PART_MAIN);
-  } else {
-    lv_obj_set_style_arc_opa(halo, LV_OPA_70, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(halo, 3, LV_PART_MAIN);
-  }
-  if (main_page) {  // a workspace that needs you breathes on its arc, as a running PR does on PR Radar's
-    float pulse = 0.5f + 0.5f * sinf(now / 1400.0f * 2 * M_PI);
-    for (int i = 0; i < dot_count; i++) {
-      if (!dot_attention[i]) continue;
-      lv_opa_t base = i == index_shown ? 150 : 60;
-      lv_obj_set_style_arc_color(dots[i], dot_dim(i, (lv_opa_t)(base + (255 - base) * pulse)), LV_PART_MAIN);
-    }
-  }
+  dial_tick(now, dial_pos, main_page);
 }
 
 // ---- input ----
@@ -1067,43 +958,7 @@ extern "C" void ui_init(void)
   lv_obj_set_style_bg_color(screen, lv_color_hex(C_BG), 0);
   lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
-  // The aura: three soft discs, largest first, behind everything on the main page.
-  aura_from = aura_now = lv_color_hex(C_IDLE);
-  for (int k = 0; k < AURA_DISCS; k++) {
-    int size = 300 - 70 * k;
-    lv_obj_t *d = aura[k] = lv_obj_create(screen);
-    lv_obj_set_size(d, size, size);
-    lv_obj_align(d, LV_ALIGN_CENTER, 0, -20);
-    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(d, 0, 0);
-    lv_obj_set_style_bg_opa(d, LV_OPA_TRANSP, 0);
-    lv_obj_clear_flag(d, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-  }
-
-  // The halo: a thin ring at the edge in the colour of the agent on screen.
-  halo = lv_arc_create(screen);
-  lv_obj_set_size(halo, 356, 356);
-  lv_obj_center(halo);
-  lv_arc_set_bg_angles(halo, 0, 360);
-  lv_obj_remove_style(halo, NULL, LV_PART_KNOB);
-  lv_obj_remove_style(halo, NULL, LV_PART_INDICATOR);
-  lv_obj_clear_flag(halo, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_arc_width(halo, 3, LV_PART_MAIN);
-  lv_obj_set_style_arc_opa(halo, LV_OPA_70, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(halo, lv_color_hex(C_IDLE), LV_PART_MAIN);
-
-  // The comet: a short bright arc that runs round the rim while the agent works.
-  comet = lv_arc_create(screen);
-  lv_obj_set_size(comet, 356, 356);
-  lv_obj_center(comet);
-  lv_arc_set_bg_angles(comet, 0, 0);
-  lv_arc_set_angles(comet, 0, 46);
-  lv_obj_remove_style(comet, NULL, LV_PART_KNOB);
-  lv_obj_set_style_arc_opa(comet, LV_OPA_TRANSP, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(comet, 5, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_rounded(comet, true, LV_PART_INDICATOR);
-  lv_obj_clear_flag(comet, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_flag(comet, LV_OBJ_FLAG_HIDDEN);
+  dial_create(screen);  // the living dial, behind everything on the main page
 
   summary = make_label(screen, &deck_14, C_MUTED, -96, 220);
   state_label = make_label(screen, &deck_bold_16, C_IDLE, -70);

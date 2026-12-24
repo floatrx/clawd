@@ -12,7 +12,9 @@
 #define EYE_Y -16      // the eyes' line, above the centre: room for the mouth
 #define MOUTH_Y 86     // the mouth's centre under the eyes' line
 #define FRAME_MS 33    // ~30 fps: only two small areas change
-#define EASE 0.28f     // per frame: about 150 ms to settle
+#define SPRING 0.25f   // the shape springs to a new mood: stiffness a frame…
+#define DAMP 0.30f     // …and the velocity kept a frame (ζ ≈ 0.7: a small overshoot, settled in ~0.4 s)
+#define EASE 0.28f     // the colour eases (no overshoot)
 
 struct Face {
   float w, h;     // the capsule
@@ -27,7 +29,7 @@ struct Face {
 static lv_obj_t *layer, *eye[2], *lid_top[2], *lid_bot[2], *mouth, *mouth_cut;
 static lv_obj_t *bang, *bell, *zz[3];  // bell: a meeting starts within 2 min (app_meetings.cpp)
 static lv_point_t zz_pts[3][4];  // an orange "!" while an agent waits on you; z z Z drifting up while nothing runs
-static Face cur, want;
+static Face cur, want, vel;  // vel: the spring's velocity, a field of Face each
 static String forced;  // "T eyes <mood>": a test holds an emotion
 static uint32_t next_blink = 0, blink_at = 0, last_frame = 0;
 static bool double_blink = false;
@@ -48,6 +50,7 @@ static void target(const String &mood, uint32_t now)
     colour(want, C_INK);
   } else if (mood == "working") {  // narrowed, focused; a short tight line
     want = {72, 78, 0.24f, 0, 0, 8, 0, 0, 0, 18, 6, 0};
+    want.h *= 1 + 0.03f * sinf(t * 2 * M_PI / 3.2f);  // a breath, quicker while it works
     colour(want, C_INK);
   } else if (mood == "done") {  // happy ^ ^ and a smile, hopping
     float hop = fabsf(sinf(t * M_PI / 0.55f));
@@ -58,6 +61,7 @@ static void target(const String &mood, uint32_t now)
     colour(want, 0x6E6C68);
   } else {  // idle: calm; a short line
     want = {64, 96, 0, 0, 0, 0, 0, 0, 0, 28, 6, 0};
+    want.h *= 1 + 0.03f * sinf(t * 2 * M_PI / 4.5f);  // a slow breath
     colour(want, C_INK);
   }
 }
@@ -83,18 +87,27 @@ static float blink_lid(const String &mood, uint32_t now)
 }
 
 static void ease(float &v, float to) { v += (to - v) * EASE; }
+static void spring(float &v, float &speed, float to)
+{
+  speed = speed * DAMP + (to - v) * SPRING;
+  v += speed;
+}
 
+// The blink squashes the whole eye to a line and widens it a little (user, 2026-12-24: the eyes looked «дешево»;
+// a lid sliding over a still capsule read as a shutter, a squash reads as a living eye).
 static void place(float blink)
 {
-  int w = lroundf(cur.w), h = lroundf(cur.h);
+  int w = lroundf(cur.w * (1 + 0.14f * blink)), h = max(4L, lroundf(cur.h * (1 - 0.9f * blink)));
   lv_color_t glow = lv_color_make((uint8_t)cur.r, (uint8_t)cur.g, (uint8_t)cur.b);
-  float top = fmaxf(cur.top, blink);
+  lv_color_t shade = lv_color_mix(glow, lv_color_hex(0x7C8598), 175);  // the foot of the eye: a cool grey, for volume
+  float top = cur.top;
   for (int i = 0; i < 2; i++) {
     lv_obj_t *e = eye[i];
     lv_obj_set_size(e, w, h);
     lv_obj_set_style_radius(e, min(w, h) * 0.42f, 0);
     lv_obj_align(e, LV_ALIGN_CENTER, (i ? EYE_GAP : -EYE_GAP) + lroundf(cur.x), EYE_Y + lroundf(cur.y));
     lv_obj_set_style_bg_color(e, glow, 0);
+    lv_obj_set_style_bg_grad_color(e, shade, 0);
     lv_obj_set_size(lid_top[i], w + 4, lroundf(top * (h + 2)));
     lv_obj_set_pos(lid_top[i], -2, -2);
     int dome = lroundf(w * 1.25f);  // narrower than 1.5 w: the crescent keeps legs, reads as ^
@@ -106,6 +119,7 @@ static void place(float blink)
   lv_obj_set_style_radius(mouth, LV_RADIUS_CIRCLE, 0);
   lv_obj_align(mouth, LV_ALIGN_CENTER, 0, EYE_Y + MOUTH_Y + lroundf(cur.y));
   lv_obj_set_style_bg_color(mouth, glow, 0);
+  lv_obj_set_style_bg_grad_color(mouth, shade, 0);
   int cut = lroundf(mw * 1.25f);  // as the happy lid: narrower than the mouth's 1.5 w keeps the smile's corners up
   lv_obj_set_size(mouth_cut, cut, cut);
   lv_obj_set_pos(mouth_cut, (mw - cut) / 2, lroundf(cur.mcut * mh) - cut);
@@ -172,9 +186,16 @@ void eyes_tick(uint32_t now, const String &mood_in)
   String mood = forced.length() ? forced : mood_in == "idle" ? String("sleep") : mood_in;
   if (!forced.length() && meetings_soon()) mood = "attention";  // a call is due: the face looks up, wide, at you
   target(mood, now);
-  ease(cur.w, want.w), ease(cur.h, want.h), ease(cur.top, want.top), ease(cur.bot, want.bot);
-  ease(cur.x, want.x), ease(cur.y, want.y), ease(cur.r, want.r), ease(cur.g, want.g), ease(cur.b, want.b);
-  ease(cur.mw, want.mw), ease(cur.mh, want.mh), ease(cur.mcut, want.mcut);
+  spring(cur.w, vel.w, want.w), spring(cur.h, vel.h, want.h), spring(cur.top, vel.top, want.top);
+  spring(cur.bot, vel.bot, want.bot), spring(cur.x, vel.x, want.x), spring(cur.y, vel.y, want.y);
+  spring(cur.mw, vel.mw, want.mw), spring(cur.mh, vel.mh, want.mh), spring(cur.mcut, vel.mcut, want.mcut);
+  cur.top = fminf(1, fmaxf(0, cur.top)), cur.bot = fminf(1, fmaxf(0, cur.bot)), cur.mcut = fminf(1, fmaxf(0, cur.mcut));
+  ease(cur.r, want.r), ease(cur.g, want.g), ease(cur.b, want.b);
+  static String shaped;  // a new mood starts with a blink: the change reads as meant, not as a morph
+  if (mood != shaped) {
+    if (shaped.length() && mood != "sleep" && !blink_at) blink_at = now, double_blink = false;
+    shaped = mood;
+  }
   place(blink_lid(mood, now));
   signs(mood, now);
   static String said;  // the face's voice: one chirp a mood change (haptics.cpp skips its hum while the face shows)
@@ -208,11 +229,14 @@ void eyes_create(lv_obj_t *parent)
   lv_obj_center(layer);
   for (int i = 0; i < 2; i++) {
     eye[i] = plain(layer, lv_color_hex(C_INK));
+    lv_obj_set_style_bg_grad_dir(eye[i], LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_main_stop(eye[i], 110, 0);  // white down to ~40 %, then the shade
     lid_top[i] = plain(eye[i], bg);
     lid_bot[i] = plain(eye[i], bg);
     lv_obj_set_style_radius(lid_bot[i], LV_RADIUS_CIRCLE, 0);
   }
   mouth = plain(layer, lv_color_hex(C_INK));
+  lv_obj_set_style_bg_grad_dir(mouth, LV_GRAD_DIR_VER, 0);
   mouth_cut = plain(mouth, bg);
   lv_obj_set_style_radius(mouth_cut, LV_RADIUS_CIRCLE, 0);
   // The "!" is drawn, not a glyph: the 30 px font's "!" was lost next to eyes this size.
