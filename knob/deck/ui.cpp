@@ -108,7 +108,11 @@ static const Agent *lead_agent(const Worktree &w)
 {
   const Agent *best = nullptr;
   for (const Agent &a : w.agents) {
-    if (!best || urgency(a.bucket) > urgency(best->bucket)) best = &a;
+    // Equal urgency: the newest turn wins. The first in the list was yesterday's finished session in a worktree with
+    // two chats, so the page showed it with no Next ticks instead of the one just done (user, 2026-12-24).
+    if (!best || urgency(a.bucket) > urgency(best->bucket) ||
+        (urgency(a.bucket) == urgency(best->bucket) && a.since > best->since))
+      best = &a;
   }
   return best;
 }
