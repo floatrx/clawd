@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
+#include <NetworkClientSecure.h>
 #include <algorithm>
 #include "secrets.h"  // BRIDGE_URL; the bridge token is not used here (device_key.cpp)
 
@@ -330,6 +331,69 @@ static void radio(bool on)
   }
 }
 
+// Tests only (.work/plans/knob-remote.md phase 0): `T tls <https base>` releases BLE, joins Wi-Fi and makes one signed HTTPS
+// request with the built-in CA bundle, sampling internal RAM every 2 ms — the peak cost of TLS next to LVGL. Then restarts
+// (BLE comes back only with a reboot). The URL is never printed.
+static volatile int tls_state = 0;  // 0 none · 1 wanted · 2 done
+static String tls_base;
+static volatile uint32_t tls_min_internal, tls_min_dma;
+static volatile bool tls_sampling = false;
+
+void wifi_tls_test(const String &base)  // LVGL task
+{
+  tls_base = base;
+  ble_release();
+  tls_state = 1;
+}
+
+static void tls_sampler(void *)
+{
+  while (tls_sampling) {
+    uint32_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), dma = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+    if (free_now < tls_min_internal) tls_min_internal = free_now;
+    if (dma < tls_min_dma) tls_min_dma = dma;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  vTaskDelete(NULL);
+}
+
+static void run_tls_test()
+{
+  uint32_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), before_dma = heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
+  tls_min_internal = before, tls_min_dma = before_dma, tls_sampling = true;
+  xTaskCreatePinnedToCoreWithCaps(tls_sampler, "tlsprobe", 4096, NULL, 2, NULL, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint32_t t0 = millis();
+  int code;
+  bool signed_ok = false;
+  {
+    NetworkClientSecure client;
+    client.useBuiltinCACertBundle();
+    HTTPClient http;
+    http.useHTTP10(true);
+    http.setTimeout(15000);
+    http.begin(client, tls_base + "/api/ping");
+    http.collectHeaders(ANSWER_HEADERS, 1);
+    String nonce;
+    device_sign(http, "GET", "/api/ping", "", nonce);
+    code = http.GET();
+    if (code == 200) {
+      String body = http.getString();
+      signed_ok = device_answer_ok(nonce, body, http.header("X-Clawd-Sig"));
+    }
+    http.end();
+  }
+  uint32_t ms = millis() - t0;
+  tls_sampling = false;
+  vTaskDelay(pdMS_TO_TICKS(20));
+  uint32_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  Serial.printf("tls test: HTTP %d · answer %s · %u ms · internal before %u, min %u (peak cost %u), after %u · dma largest before %u, min %u\n",
+                code, signed_ok ? "signed" : "NOT signed", (unsigned)ms, (unsigned)before, (unsigned)tls_min_internal,
+                (unsigned)(before - tls_min_internal), (unsigned)after, (unsigned)before_dma, (unsigned)tls_min_dma);
+  tls_state = 2;
+  delay(3000);
+  ESP.restart();
+}
+
 static void wifi_task(void *)
 {
   WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
@@ -349,6 +413,7 @@ static void wifi_task(void *)
     if (relay || ble_connected()) linked_once = true;
     uint32_t after = linked_once ? FALLBACK_AFTER_MS : BOOT_FALLBACK_MS;
     bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > after;
+    if (tls_state == 1) wanted = true;  // tests: the TLS probe (BLE released)
     if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been released for it (ota.cpp)
     radio(wanted);
     if (!wanted) {
@@ -387,6 +452,10 @@ static void wifi_task(void *)
       shared.link = LINK_WIFI;
       xSemaphoreGive(shared_mux);
       find_bridge();
+    }
+    if (tls_state == 1) {
+      run_tls_test();
+      continue;
     }
     if (ota_wanted()) {
       ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);

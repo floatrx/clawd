@@ -935,6 +935,7 @@ static void run_test(const String &line)
   else if (verb == "bloom") bloom_start();  // tests: a done's bloom and tick on the main page
   else if (verb == "fly") fly_away(arg.length() ? arg : "запусти тести");  // tests: a sent text flying away
   else if (verb == "wifi") Serial.println(wifi_store_report());
+  else if (verb == "tls" && arg.startsWith("https://")) wifi_tls_test(arg);  // tests: TLS memory (knob-remote.md phase 0)
   else if (verb == "shot") screenshot();
   else if (verb == "rec") rec_start(arg);
   else if (verb == "bat") Serial.println(battery_report());
