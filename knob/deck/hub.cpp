@@ -3,6 +3,7 @@
 // Swipe down in any app comes back here, to the same row. .work/plans/knob-hub.md
 // Behind the list the Earth turns (globe.cpp).
 #include "deck.h"
+#include "motion.h"
 #include <math.h>
 #include <time.h>
 
@@ -405,9 +406,11 @@ void hub_turn(int step)
   }
   int next = max(0, min(APP_COUNT - 1, focus + accel_step(hub_accel, step)));
   if (next == focus) return;  // the list's end: no tick
+  int dir = next > focus ? 1 : -1;
   focus = next;
   haptic_tick();
   refresh();
+  if (!settings.hub_grid) list_glide(rows, SLOTS, dir * 26);  // the rows glide up / down a step, not jump
 }
 
 static void tap()

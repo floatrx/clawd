@@ -2,6 +2,7 @@
 //   rim_*    a scroll indicator on the right edge of the glass, like watchOS: where you are in a long list
 //   accel_*  the crown speeds up when turned fast: long lists (32 worktrees) no longer take 32 detents
 #include "deck.h"
+#include "motion.h"
 
 // ---- the rim scroll indicator ----
 #define RIM_SPAN 70   // degrees of the right edge it uses (centred on 3 o'clock)
@@ -52,4 +53,22 @@ int accel_step(Accel &a, int step)
   a.at = millis();
   a.dir = dir;
   return step * mult;
+}
+
+// ---- the list glide (motion.h) ----
+static void glide_y(void *obj, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0); }
+
+void list_glide(lv_obj_t *const *objs, int count, int dy)
+{
+  for (int i = 0; i < count; i++) {
+    if (!objs[i] || lv_obj_has_flag(objs[i], LV_OBJ_FLAG_HIDDEN)) continue;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, objs[i]);
+    lv_anim_set_values(&a, dy, 0);
+    lv_anim_set_time(&a, MOTION_BASE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, glide_y);
+    lv_anim_start(&a);  // replaces a glide still running on this object
+  }
 }

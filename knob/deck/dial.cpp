@@ -9,10 +9,10 @@
 #include <math.h>
 
 #define SLOTS 96        // bar places round the whole ring
-#define R_IN 150        // the bars stand on this circle (the text stays inside ~150)
-#define LEN_SEL 29      // the chosen sector's tallest bar
-#define LEN_OTHER 12    // the others'
-#define CLEAR_IN 146    // the band cleared and redrawn each frame
+#define R_IN 142        // the bars stand on this circle (the text stays inside ~140)
+#define LEN_SEL 36      // the chosen sector's tallest bar
+#define LEN_OTHER 18    // the others'
+#define CLEAR_IN 138    // the band cleared and redrawn each frame
 #define CLEAR_OUT 180
 #define FRAME_MS 33
 #define MAX_SECTORS 48
@@ -166,7 +166,7 @@ void dial_tick(uint32_t now, float pos, bool visible)
     int cnt = bars_in(count);
     float mid = -M_PI / 2 + (i - pos) * 2 * M_PI / max(1, count);
     lv_color_t base = lv_color_hex(sectors[i].kind == DIAL_EMPTY ? 0x444444 : sectors[i].color);
-    lv_color_t col = lv_color_mix(base, black, (lv_opa_t)(140 + 115 * w));  // dimmed by mixing, never by opacity
+    lv_color_t col = lv_color_mix(base, black, (lv_opa_t)(190 + 65 * w));  // dimmed by mixing, never by opacity
     int len_max = LEN_OTHER + lroundf((LEN_SEL - LEN_OTHER) * w);
     for (int j = 0; j < cnt; j++, k++) {
       float target = height(i, j, cnt, t);

@@ -3,6 +3,7 @@
 // The crown moves between rows (the focused one sits in the middle), a tap changes the value. Connection forgets
 // the paired relay only on a 2 s hold: a double tap did it by accident (2026-11-14).
 #include "deck.h"
+#include "motion.h"
 #include <Preferences.h>
 #include "lcd_bl_pwm_bsp.h"
 #include "sound.h"
@@ -241,6 +242,9 @@ void settings_page_turn(int step)
   forget_hold_from = 0;
   haptic_tick();
   settings_page_refresh();
+  int dy = step > 0 ? 18 : -18;  // the rows glide half a row, as the hub's
+  list_glide(names, VISIBLE, dy);
+  list_glide(values, VISIBLE, dy);
 }
 
 void settings_page_tap()
