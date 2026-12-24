@@ -3,6 +3,7 @@
 // and joined again on '\n'. Both characteristics need an encrypted link, so the Mac pairs and bonds first.
 // Once a bond exists, a new central may pair only while pairing is open (Settings → Connection → Forget).
 #include "deck.h"
+#include "esp_bt.h"
 #include <NimBLEDevice.h>
 
 #define NUS_SERVICE "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -21,7 +22,8 @@ static volatile uint32_t pairing_until = 0;  // a new central may pair before th
 // No `subscribed` here: for a bonded Mac, NimBLE restores the TX subscription from the bond without calling
 // onSubscribe, so the flag stayed false after a knob reboot and every command was held back.
 // notify() itself fails while nobody is subscribed, and the dispatcher retries.
-bool ble_connected() { return conn_handle != BLE_HS_CONN_HANDLE_NONE && encrypted; }
+static volatile bool released = false;  // ble_release(): the stack is gone until the next boot
+bool ble_connected() { return !released && conn_handle != BLE_HS_CONN_HANDLE_NONE && encrypted; }
 
 static uint32_t drops = 0;  // disconnects since boot; 520 = supervision timeout (0x200 + HCI 0x08)
 static int last_reason = 0;
@@ -29,6 +31,7 @@ static int last_reason = 0;
 String ble_report()
 {
   int8_t rssi = 0;
+  if (released) return "ble released";
   bool have = conn_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_rssi(conn_handle, &rssi) == 0;
   return "ble rssi " + (have ? String(rssi) + " dBm" : String("-")) + " · drops " + String(drops) +
          (drops ? " (last " + String(last_reason) + ")" : "");
@@ -55,6 +58,7 @@ bool ble_send_line(const String &line)
 
 void ble_forget()
 {
+  if (released) return;
   NimBLEDevice::deleteAllBonds();
   if (conn_handle != BLE_HS_CONN_HANDLE_NONE) server->disconnect(conn_handle);
   pairing_until = millis() + 120000;
@@ -63,6 +67,7 @@ void ble_forget()
 
 void ble_pause(bool pause)
 {
+  if (released) return;
   server->advertiseOnDisconnect(!pause);
   if (pause) {
     NimBLEDevice::stopAdvertising();
@@ -72,8 +77,24 @@ void ble_pause(bool pause)
   }
 }
 
+// OTA only (LVGL task): the whole BLE stack and controller go, and the controller's internal RAM is given back.
+// With BLE merely paused, Wi-Fi had ~7 KB internal and a 156-byte largest DMA block during an OTA (2026-12-24),
+// versus 55 KB / 31 KB on BLE alone. No way back without a reboot: the knob restarts after the OTA, done or failed.
+void ble_release()
+{
+  if (released) return;
+  released = true;
+  conn_handle = BLE_HS_CONN_HANDLE_NONE;
+  encrypted = false;
+  NimBLEDevice::deinit(true);
+  esp_bt_mem_release(ESP_BT_MODE_BLE);
+  Serial.printf("ble: released for the OTA · internal %u (dma largest %u)\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+}
+
 void ble_drop()
 {
+  if (released) return;
   if (conn_handle != BLE_HS_CONN_HANDLE_NONE) server->disconnect(conn_handle);
 }
 

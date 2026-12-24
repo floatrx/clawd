@@ -23,7 +23,14 @@ static lv_obj_t *layer, *arc, *label, *hint;
 
 extern "C" bool verifyRollbackLater() { return true; }  // Arduino: do not mark a new app valid at start; we do
 
-bool ota_wanted() { return wanted; }
+// The radio is Wi-Fi's only once the LVGL task has released BLE (ble_release, ota_tick).
+static volatile bool ble_freed = false;
+static uint32_t restart_at = 0;  // a failed OTA after BLE was released: restart to get it back
+// A failure's line survives that restart in RTC memory and goes to the Mac after the boot.
+RTC_NOINIT_ATTR static uint32_t rtc_ota_magic;
+RTC_NOINIT_ATTR static char rtc_ota_note[120];
+#define OTA_NOTE_MAGIC 0x4F544131
+bool ota_wanted() { return wanted && ble_freed; }
 
 // The relay's U line (BLE / USB task).
 void ota_offer(const String &body, LinkKind via)
@@ -47,7 +54,7 @@ void ota_offer(const String &body, LinkKind via)
   offered_at = millis();
   wanted = true;
   Serial.printf("ota: offer %u bytes, md5 %s — dropping BLE for Wi-Fi\n", offer_size, offer_md5.c_str());
-  ble_pause(true);  // no advertising, the relay's connection dropped: the radio is Wi-Fi's now
+  // The LVGL task releases BLE on its next tick (never from this, the BLE line task): the radio and its RAM go to Wi-Fi.
 }
 
 static void finish(const String &why)
@@ -56,7 +63,11 @@ static void finish(const String &why)
   Serial.println(why.substring(2));
   progress = -1;
   wanted = false;
-  ble_pause(false);
+  if (!ble_freed) return;
+  strncpy(rtc_ota_note, why.c_str(), sizeof(rtc_ota_note) - 1);
+  rtc_ota_note[sizeof(rtc_ota_note) - 1] = 0;
+  rtc_ota_magic = OTA_NOTE_MAGIC;
+  restart_at = millis() + 1500;  // BLE comes back only with a reboot; the line is told after it
 }
 
 // Flash writes only from the LVGL task (its stack is internal RAM): a flash write from the Wi-Fi task, whose stack is
@@ -140,6 +151,11 @@ static void write_step()
 // The link task: the result line once a link is up again ("L ota failed: …").
 String ota_take_result()
 {
+  if (rtc_ota_magic == OTA_NOTE_MAGIC) {  // a failed OTA restarted the knob to get BLE back
+    rtc_ota_magic = 0;
+    rtc_ota_note[sizeof(rtc_ota_note) - 1] = 0;
+    return String(rtc_ota_note);
+  }
   String r = result;
   result = "";
   return r;
@@ -148,6 +164,15 @@ String ota_take_result()
 // LVGL task: the progress screen while it runs; marks a new image valid once a link has lasted 30 s.
 void ota_tick(uint32_t now)
 {
+  if (wanted && !ble_freed) {
+    ble_release();
+    ble_freed = true;
+  }
+  if (restart_at && (int32_t)(now - restart_at) >= 0) {
+    Serial.println("ota: restarting to bring BLE back");
+    delay(100);
+    ESP.restart();
+  }
   static uint32_t linked_since = 0;
   static bool settled = false;
   if (!settled) {

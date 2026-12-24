@@ -370,6 +370,7 @@ String claude_mood();
 
 // ota.cpp — a new build over Wi-Fi from the bridge (.work/plans/knob-ota.md)
 void ota_offer(const String &body, LinkKind via);  // the relay's U line
+void ble_release();                                 // OTA: BLE gone until reboot, its RAM to Wi-Fi
 bool ota_wanted();                                  // the Wi-Fi task: join and download
 void ota_download(const String &base_url);          // the Wi-Fi task, once joined
 String ota_take_result();                           // the link task: "L ota failed: …", once

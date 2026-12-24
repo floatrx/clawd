@@ -38,12 +38,17 @@ if [ "${1:-}" = ota ]; then
   for _ in $(seq 1 75); do
     sleep 2
     NEWS=$(tail -n +$((FROM + 1)) "$LOG")
-    # Success is a clean restart into the build (ESP.restart → "software restart"); a crash boot also says "fw …".
-    if echo "$NEWS" | grep -q "fw $NEW [a-z0-9]*: software restart"; then
-      echo "ota: the knob runs fw $NEW ($(echo "$NEWS" | grep -o "fw $NEW [a-z0-9]*" | tail -1 | cut -d' ' -f3))"; exit 0
-    fi
     if echo "$NEWS" | grep -q "L crash: "; then echo "$NEWS" | grep "L crash: " | tail -1 | sed 's/.*│ L /ota: the knob /'; exit 1; fi
     if echo "$NEWS" | grep -qE "ota (refused|failed)"; then echo "$NEWS" | grep -E "ota (refused|failed)" | tail -1 | sed 's/.*│ L /ota: /'; exit 1; fi
+    # Success is a clean restart into the build (ESP.restart → "software restart"); a crash boot also says "fw …".
+    # A failed OTA restarts too (to bring BLE back) and tells its failure right after the boot line: wait for it, so
+    # re-offering the running build does not read as a success.
+    if echo "$NEWS" | grep -q "fw $NEW [a-z0-9]*: software restart"; then
+      sleep 5
+      NEWS=$(tail -n +$((FROM + 1)) "$LOG")
+      if echo "$NEWS" | grep -qE "ota (refused|failed)"; then echo "$NEWS" | grep -E "ota (refused|failed)" | tail -1 | sed 's/.*│ L /ota: /'; exit 1; fi
+      echo "ota: the knob runs fw $NEW ($(echo "$NEWS" | grep -o "fw $NEW [a-z0-9]*" | tail -1 | cut -d' ' -f3))"; exit 0
+    fi
   done
   echo "ota: no answer in 150 s — check the relay log ($LOG)"
   exit 1

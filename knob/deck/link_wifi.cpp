@@ -319,7 +319,7 @@ static void wifi_task(void *)
     if (relay || ble_connected()) linked_once = true;
     uint32_t after = linked_once ? FALLBACK_AFTER_MS : BOOT_FALLBACK_MS;
     bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > after;
-    if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been paused for it (ota.cpp)
+    if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been released for it (ota.cpp)
     radio(wanted);
     if (!wanted) {
       joined = false;
