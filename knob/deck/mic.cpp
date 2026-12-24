@@ -119,6 +119,21 @@ void mic_test(int seconds)
   xTaskCreatePinnedToCore(record_task, "mic", 6144, (void *)(intptr_t)seconds, 5, nullptr, 0);
 }
 
+// Tests only (T tls … mic, .work/plans/knob-remote.md phase 0): opens the mic as a dictation does and reads `ms` of audio
+// into PSRAM, with a TLS connection held open by the caller. Returns the bytes read, or -1 when I2S found no DMA memory.
+int mic_probe(int ms)
+{
+  if (busy || !mic_open()) return -1;
+  static int16_t *buf = nullptr;
+  if (!buf) buf = (int16_t *)ps_malloc(RATE * 2 * 3);
+  if (!buf) return -1;
+  i2s_channel_enable(rx);
+  size_t at = 0, got = 0, want = min((size_t)(RATE * 2 * ms / 1000), (size_t)(RATE * 2 * 3));
+  while (at < want && i2s_channel_read(rx, (uint8_t *)buf + at, min((size_t)3200, want - at), &got, 1000) == ESP_OK && got) at += got;
+  i2s_channel_disable(rx);
+  return (int)at;
+}
+
 // ---- dictation ----
 
 static volatile bool dictating = false;

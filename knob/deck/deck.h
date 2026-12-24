@@ -554,6 +554,7 @@ void clawd_draw(lv_color_t *b, int bw, int bh, int pw, int ph, int base_y, const
 
 // mic.cpp — the PDM microphone (spike: T mic <seconds>)
 void mic_test(int seconds);
+int mic_probe(int ms);  // tests: T tls … mic
 bool dictation_start();          // records while the finger is held; false when the mic is busy
 void dictation_stop(bool send);  // send: the relay transcribes; else it drops the audio
 bool dictation_recording();

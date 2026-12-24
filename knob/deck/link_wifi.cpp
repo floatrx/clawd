@@ -336,12 +336,15 @@ static void radio(bool on)
 // (BLE comes back only with a reboot). The URL is never printed.
 static volatile int tls_state = 0;  // 0 none · 1 wanted · 2 done
 static String tls_base;
+static bool tls_mic = false;  // "T tls <base> mic": also the mic and a 32 KB upload on the open session
 static volatile uint32_t tls_min_internal, tls_min_dma;
 static volatile bool tls_sampling = false;
 
-void wifi_tls_test(const String &base)  // LVGL task
+void wifi_tls_test(const String &arg)  // LVGL task
 {
-  tls_base = base;
+  int space = arg.indexOf(' ');
+  tls_base = space < 0 ? arg : arg.substring(0, space);
+  tls_mic = space >= 0 && arg.substring(space + 1) == "mic";
   ble_release();
   tls_state = 1;
 }
@@ -365,11 +368,13 @@ static void run_tls_test()
   uint32_t t0 = millis();
   int code;
   bool signed_ok = false;
+  int mic_bytes = 0, post_code = 0;
+  uint32_t min_after_get = 0;
   {
     NetworkClientSecure client;
     client.useBuiltinCACertBundle();
     HTTPClient http;
-    http.useHTTP10(true);
+    http.setReuse(true);  // HTTP/1.1 keep-alive: the TLS session stays open between requests (phase 2 needs it)
     http.setTimeout(15000);
     http.begin(client, tls_base + "/api/ping");
     http.collectHeaders(ANSWER_HEADERS, 1);
@@ -380,12 +385,27 @@ static void run_tls_test()
       String body = http.getString();
       signed_ok = device_answer_ok(nonce, body, http.header("X-Clawd-Sig"));
     }
+    min_after_get = tls_min_internal;
+    if (tls_mic) {
+      // The worst case of a remote dictation: the session still open, the mic recording, then the upload on it.
+      mic_bytes = mic_probe(2000);
+      String upload;
+      upload.reserve(32768);
+      for (int i = 0; i < 32768; i++) upload += (char)('a' + i % 26);
+      http.begin(client, tls_base + "/api/ping");
+      http.collectHeaders(ANSWER_HEADERS, 1);
+      device_sign(http, "POST", "/api/ping", upload, nonce);
+      post_code = http.POST(upload);
+      http.getString();
+    }
     http.end();
   }
   uint32_t ms = millis() - t0;
   tls_sampling = false;
   vTaskDelay(pdMS_TO_TICKS(20));
   uint32_t after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  if (tls_mic) Serial.printf("tls test: mic %d bytes (%s) with the session open · upload 32 KB → HTTP %d · min after the GET %u\n", mic_bytes,
+                            mic_bytes < 0 ? "NO DMA" : "ok", post_code, (unsigned)min_after_get);
   Serial.printf("tls test: HTTP %d · answer %s · %u ms · internal before %u, min %u (peak cost %u), after %u · dma largest before %u, min %u\n",
                 code, signed_ok ? "signed" : "NOT signed", (unsigned)ms, (unsigned)before, (unsigned)tls_min_internal,
                 (unsigned)(before - tls_min_internal), (unsigned)after, (unsigned)before_dma, (unsigned)tls_min_dma);
