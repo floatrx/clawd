@@ -935,7 +935,8 @@ static void run_test(const String &line)
   else if (verb == "bloom") bloom_start();  // tests: a done's bloom and tick on the main page
   else if (verb == "fly") fly_away(arg.length() ? arg : "запусти тести");  // tests: a sent text flying away
   else if (verb == "wifi") Serial.println(wifi_store_report());
-  else if (verb == "tls" && arg.startsWith("https://")) wifi_tls_test(arg);  // tests: TLS memory (knob-remote.md phase 0)
+  else if (verb == "tls" && arg.startsWith("https://")) wifi_tls_test(arg);
+  else if (verb == "remote") wifi_remote_request(), Serial.println(wifi_store_remote().length() ? "remote: requested" : "remote: no tunnel known");  // tests  // tests: TLS memory (knob-remote.md phase 0)
   else if (verb == "shot") screenshot();
   else if (verb == "rec") rec_start(arg);
   else if (verb == "bat") Serial.println(battery_report());
@@ -1008,6 +1009,7 @@ static void loop_tick(lv_timer_t *)
   }
   agent_page_tick();
   ota_tick(now);
+  wifi_remote_tick();  // remote mode: BLE is released from this task
   settings_tick();
   timer_tick();
   clock_tick();

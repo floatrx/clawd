@@ -23,6 +23,7 @@ String wifi_band_twin(const String &name)
 static SemaphoreHandle_t mux;
 static std::vector<WifiNet> nets;
 static std::vector<String> urls;
+static String remote;  // the tunnel's base URL for remote mode (.work/plans/knob-remote.md), from the W line
 static volatile bool dirty = false;
 
 static void lock() { xSemaphoreTake(mux, portMAX_DELAY); }
@@ -33,7 +34,7 @@ void wifi_store_load()
   if (!mux) mux = xSemaphoreCreateMutex();
   Preferences prefs;
   prefs.begin("wifi", true);
-  String raw = prefs.getString("nets", "[]"), lan = prefs.getString("lan", "[]");
+  String raw = prefs.getString("nets", "[]"), lan = prefs.getString("lan", "[]"), far = prefs.getString("remote", "");
   prefs.end();
   JsonDocument doc;
   lock();
@@ -46,6 +47,7 @@ void wifi_store_load()
   if (!deserializeJson(u, lan)) {
     for (JsonVariant v : u.as<JsonArray>()) urls.push_back(v.as<String>());
   }
+  remote = far;
   unlock();
 }
 
@@ -62,6 +64,7 @@ void wifi_store_persist()
     a.add(n.from_mac ? 1 : 0);
   }
   for (const String &url : urls) u.add(url);
+  String far = remote;
   unlock();
   String raw, lan;
   serializeJson(doc, raw);
@@ -70,6 +73,7 @@ void wifi_store_persist()
   prefs.begin("wifi", false);
   prefs.putString("nets", raw);
   prefs.putString("lan", lan);
+  prefs.putString("remote", far);
   prefs.end();
   Serial.printf("wifi store: %d networks saved\n", (int)nets.size());
 }
@@ -109,9 +113,10 @@ std::vector<String> wifi_store_urls()
 }
 
 // The Mac's list (any task): its networks replace the old `mac` ones; the knob's own stay.
-void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<String> &lan)
+void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<String> &lan, const String &far)
 {
   lock();
+  if (far.startsWith("https://") && far != remote) remote = far, dirty = true;
   std::vector<WifiNet> next;
   for (const WifiNet &n : mac) {
     if (n.ssid.length() && (int)next.size() < WIFI_MAX) next.push_back({n.ssid, n.pass, true});
@@ -131,6 +136,15 @@ void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<Strin
     dirty = true;
   }
   unlock();
+}
+
+// The tunnel's base URL, or "" until the Mac sent one over BLE / USB.
+String wifi_store_remote()
+{
+  lock();
+  String out = remote;
+  unlock();
+  return out;
 }
 
 // A network typed on the knob, after it joined (LVGL task).
@@ -156,6 +170,6 @@ String wifi_store_report()  // SSIDs, where they came from, and password lengths
 {
   String out = "wifi store:";
   for (const WifiNet &n : wifi_store_list()) out += " " + n.ssid + (n.from_mac ? "(mac," : "(") + String(n.pass.length()) + ")";
-  out += " · urls " + String((int)wifi_store_urls().size());
+  out += " · urls " + String((int)wifi_store_urls().size()) + " · remote " + (wifi_store_remote().length() ? "known" : "none");
   return out;
 }

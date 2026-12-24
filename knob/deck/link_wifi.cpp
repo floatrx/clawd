@@ -25,6 +25,51 @@ static size_t url_at = 0;  // the bridge address in use; a failed poll moves to 
 static bool radio_on = false;
 static bool mdns_on = false;
 
+// Remote mode (.work/plans/knob-remote.md): the Mac is far, the knob reaches the bridge through the tunnel over HTTPS. TLS
+// needs ~48 KB of internal RAM, which exists only with BLE released (measured: 24 KB left), so BLE goes until a restart.
+// One TLS client for the whole session (HTTP/1.1 keep-alive): a fresh handshake costs ~2 s.
+static volatile bool remote_wanted = false, remote_on = false, remote_auto = false;  // auto: entered by the fallback
+static String remote_base;
+static NetworkClientSecure *tls_client = nullptr;
+static HTTPClient *tls_http = nullptr;
+#define REMOTE_POLL_MS 2500
+#define HOME_CHECK_MS 120000
+
+void wifi_remote_request()  // any task: the Settings row, or the fallback that cannot reach the bridge on this network
+{
+  if (wifi_store_remote().length()) remote_wanted = true;
+}
+
+bool wifi_remote_on() { return remote_on; }
+
+void wifi_remote_tick()  // LVGL task: BLE is released here, never from a link task
+{
+  if (!remote_wanted || remote_on) return;
+  ble_release();
+  remote_base = wifi_store_remote();
+  remote_on = true;
+  Serial.println("remote: on · BLE released until a restart");
+}
+
+static HTTPClient &remote_http()
+{
+  if (!tls_client) {
+    tls_client = new NetworkClientSecure();
+    tls_client->useBuiltinCACertBundle();  // Cloudflare's chain is verified; the HMAC signature still rides on top
+    tls_http = new HTTPClient();
+    tls_http->setReuse(true);
+  }
+  return *tls_http;
+}
+
+// Remote mode only: is the home bridge on this network? Then a restart brings BLE and the LAN back.
+static bool home_bridge_seen()
+{
+  if (!mdns_on) mdns_on = MDNS.begin("clawd-knob");
+  if (!mdns_on) return false;
+  return MDNS.queryService("clawd", "tcp") > 0;
+}
+
 // The bridge publishes `_clawd._tcp` (bridge.lua, .work/plans/knob-wifi-auto.md § B): ask the network for it, so a
 // Mac whose IP changed since the last BLE session is still found. The found URL goes first; the stored LAN list and
 // BRIDGE_URL stay behind it. Blocks this task for up to ~3 s; the address is never logged.
@@ -54,6 +99,11 @@ static void poll_failed(const String &why)
   if (bridge_urls.size() > 1) url_at = (url_at + 1) % bridge_urls.size();  // the Mac may have another address here
   if (++fails_in_row >= FAILS_TO_REPORT) set_status(false, why);
   if (fails_in_row == FAILS_TO_REPORT) find_bridge();  // the Mac may have a new address: ask the network once
+  // Still nothing on this network: the Mac is elsewhere. With a tunnel known, go remote (BLE is not coming back here).
+  if (fails_in_row == FAILS_TO_REPORT * 2 && !remote_on && WiFi.status() == WL_CONNECTED && wifi_store_remote().length()) {
+    remote_auto = true;
+    wifi_remote_request();
+  }
 }
 
 // The Wi-Fi app's requests (LVGL task → this task, which alone drives the radio): a scan, or a trial join with a typed
@@ -209,11 +259,22 @@ static void pick_network()
 static const char *ANSWER_HEADERS[] = {"X-Clawd-Sig"};
 static bool open_request(HTTPClient &http, const char *method, const String &path, const String &body, int timeout, String &nonce)
 {
-  http.useHTTP10(true);  // no chunked encoding: the body length is known up front
   http.setTimeout(timeout);
-  http.begin((bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]) + path);
+  if (remote_on) {
+    http.useHTTP10(false);  // HTTP/1.1: the TLS session stays open between requests
+    http.begin(*tls_client, remote_base + path);
+  } else {
+    http.useHTTP10(true);  // no chunked encoding: the body length is known up front
+    http.begin((bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]) + path);
+  }
   http.collectHeaders(ANSWER_HEADERS, 1);
   return device_sign(http, method, path, body, nonce);
+}
+
+// A broken remote session: drop the socket so the next request makes a fresh handshake.
+static void remote_reset()
+{
+  if (remote_on && tls_client) tls_client->stop();
 }
 
 // A 401 means the bridge does not know this knob's key (not enrolled yet, or revoked): BLE enrols it again.
@@ -227,7 +288,8 @@ static String refused(int code)
 // bridge's signature over this request's nonce: an mDNS look-alike cannot make one.
 static bool get_body(const String &path, String &body, String &why)
 {
-  HTTPClient http;
+  HTTPClient local;
+  HTTPClient &http = remote_on ? remote_http() : local;
   String nonce;
   if (!open_request(http, "GET", path, "", 5000, nonce)) {
     http.end();
@@ -237,6 +299,7 @@ static bool get_body(const String &path, String &body, String &why)
   int code = http.GET();
   if (code != 200) {
     http.end();
+    if (code < 0) remote_reset();
     why = refused(code);
     return false;
   }
@@ -266,7 +329,8 @@ static bool undelivered(int code)
 
 static bool send_command(const Command &c)
 {
-  HTTPClient http;
+  HTTPClient local;
+  HTTPClient &http = remote_on ? remote_http() : local;
   String nonce;
   if (!open_request(http, "POST", "/api/cmd", c.body, 3000, nonce)) {
     http.end();
@@ -288,6 +352,7 @@ static bool send_command(const Command &c)
     note = L("key not accepted", "ключ не прийнято");
   }
   http.end();
+  if (code < 0) remote_reset();
   if (undelivered(code)) return false;
   set_status(code == 200, ok ? c.kind + L(" ok", " ок") : c.kind + L(" failed", " не вдалось") + (code != 200 ? " HTTP " + String(code) : "") +
                               (note.length() ? ": " + note : ""));
@@ -434,6 +499,7 @@ static void wifi_task(void *)
     uint32_t after = linked_once ? FALLBACK_AFTER_MS : BOOT_FALLBACK_MS;
     bool wanted = settings.wifi && !wifi_store_list().empty() && !relay && millis() - relay_last > after;
     if (tls_state == 1) wanted = true;  // tests: the TLS probe (BLE released)
+    if (remote_on || remote_wanted) wanted = true;  // remote mode: BLE is gone, Wi-Fi is the only link
     if (ota_wanted()) wanted = true;  // an OTA offer: Wi-Fi now, BLE has been released for it (ota.cpp)
     radio(wanted);
     if (!wanted) {
@@ -481,23 +547,35 @@ static void wifi_task(void *)
       ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);
       continue;  // a failed download comes back here with the offer cleared: the fallback rules again
     }
+    uint32_t poll_ms = remote_on ? REMOTE_POLL_MS : POLL_MS;  // the tunnel is slower; the battery lasts longer
+    static uint32_t home_checked = 0;
+    if (remote_on && !home_checked) home_checked = millis();
+    // Only a remote mode the fallback chose ends by itself; one the user chose stays until the Settings row restarts it.
+    if (remote_on && remote_auto && millis() - home_checked > HOME_CHECK_MS) {
+      home_checked = millis();
+      if (home_bridge_seen()) {  // back home: a restart brings BLE and the LAN back
+        Serial.println("remote: the home bridge is on this network · restarting for BLE");
+        delay(200);
+        ESP.restart();
+      }
+    }
     Command c;
     if (pop_command(c)) {
-      if (send_command(c)) last_poll = millis() - POLL_MS + 250;  // show where Orca went soon after
+      if (send_command(c)) last_poll = millis() - poll_ms + 250;  // show where Orca went soon after
       else retry_later(c);
       continue;
     }
     String body, why;
-    if (millis() - last_poll >= POLL_MS) {
+    if (millis() - last_poll >= poll_ms) {
       last_poll = millis();
       if (!get_body("/api/state", body, why)) poll_failed(why);
-      else if (apply_state(body, "wifi " + String(last_rssi) + " dBm")) fails_in_row = 0;
+      else if (apply_state(body, (remote_on ? L("remote · ", "віддалено · ") : String("wifi ")) + String(last_rssi) + " dBm")) fails_in_row = 0;
       else poll_failed("bad json");
     }
     xSemaphoreTake(shared_mux, portMAX_DELAY);
     String want = shared.want_detail;
     xSemaphoreGive(shared_mux);
-    if (want.length() && millis() - last_detail >= POLL_MS) {
+    if (want.length() && millis() - last_detail >= poll_ms) {
       last_detail = millis();
       String path = "/api/agent?id=" + want;
       path.replace("%", "%25");

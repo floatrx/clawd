@@ -364,7 +364,7 @@ static void apply_wifi(const String &body)
   for (JsonArray n : doc["n"].as<JsonArray>()) nets.push_back({n[0] | "", n[1] | "", true});
   std::vector<String> lan;
   for (JsonVariant v : doc["lan"].as<JsonArray>()) lan.push_back(v.as<String>());
-  wifi_store_set_mac(nets, lan);
+  wifi_store_set_mac(nets, lan, doc["r"] | "");
 }
 
 static void apply_transcript(const String &body);

@@ -21,8 +21,8 @@ static uint32_t forget_hold_from = 0;  // when the hold on Connection began; 0: 
 #define LONG_PRESS_MS 400  // LVGL's long press fires after this: the hold began that long before hold()
 
 enum Row { ROW_LINK, ROW_WIFI, ROW_HIDE_INACTIVE, ROW_HIDE_COMPLETED, ROW_HAPTICS, ROW_SOUND, ROW_BRIGHTNESS, ROW_SAVER,
-           ROW_WIFI_ADD, ROW_ABOUT, ROW_VACATION, ROW_LANG, ROW_HUB, ROW_NIGHT, ROW_SAVER_STYLE };
-static const std::vector<int> SYSTEM_ROWS = {ROW_LINK, ROW_WIFI, ROW_WIFI_ADD, ROW_HUB, ROW_SAVER, ROW_SAVER_STYLE, ROW_HAPTICS, ROW_SOUND,
+           ROW_WIFI_ADD, ROW_ABOUT, ROW_VACATION, ROW_LANG, ROW_HUB, ROW_NIGHT, ROW_SAVER_STYLE, ROW_REMOTE };
+static const std::vector<int> SYSTEM_ROWS = {ROW_LINK, ROW_WIFI, ROW_WIFI_ADD, ROW_REMOTE, ROW_HUB, ROW_SAVER, ROW_SAVER_STYLE, ROW_HAPTICS, ROW_SOUND,
                                               ROW_BRIGHTNESS, ROW_NIGHT, ROW_LANG, ROW_VACATION, ROW_ABOUT};
 static uint32_t wifi_asked_at = 0;  // "Add the Mac's Wi-Fi" was tapped: the Mac syncs its current network (or asks)
 static int wifi_count_at_ask = 0;  // the stored count then: a bigger one means it arrived
@@ -125,7 +125,8 @@ static String row_name(int row)
 {
   const char *NAMES[] = {L("Connection", "Зв’язок"), "Wi-Fi", L("Hide inactive", "Ховати неактивні"), L("Hide completed", "Ховати завершені"), L("Haptics", "Вібро"), L("Sound", "Звук"),
                                 L("Brightness", "Яскравість"), L("Screensaver", "Заставка"), L("Add the Mac's Wi-Fi", "Додати Wi-Fi Мака"), L("About", "Про пристрій"), L("Clawd vacation", "Відпустка Clawd"),
-                        "Мова / Language", L("Hub layout", "Вигляд хабу"), L("Night mode", "Нічний режим"), L("Screensaver style", "Стиль заставки")};
+                        "Мова / Language", L("Hub layout", "Вигляд хабу"), L("Night mode", "Нічний режим"), L("Screensaver style", "Стиль заставки"),
+                        L("Remote mode", "Віддалений режим")};
   return NAMES[row];
 }
 
@@ -144,6 +145,10 @@ static String row_value(int row)
     case ROW_HIDE_COMPLETED: return settings.hide_completed == 0 ? L("off", "вимк") : settings.hide_completed == 1 ? L("1 h", "1 год") : L("1 day", "1 день");
     case ROW_HAPTICS: return settings.haptics ? String(settings.haptics) + "/3" : L("off", "вимк");
     case ROW_SOUND: return settings.sound == 0 ? L("off", "вимк") : settings.sound == 1 ? L("quiet", "тихо") : L("on", "увімк");
+    case ROW_REMOTE:  // .work/plans/knob-remote.md: through the tunnel, BLE off until a restart
+      if (wifi_remote_on()) return L("on · tap: restart for BLE", "увімк · тап: перезапуск для BLE");
+      if (!wifi_store_remote().length()) return L("no tunnel yet · connect BLE", "немає тунелю · підключи BLE");
+      return L("off · tap: go remote", "вимк · тап: увімкнути");
     case ROW_WIFI_ADD:
       // The Mac reads its current network and the keychain password (an admin prompt there), else asks to type it.
       if (wifi_asked_at && millis() - wifi_asked_at < 90000) {
@@ -283,6 +288,21 @@ void settings_page_tap()
       haptic_click(2);
       settings_page_refresh();
       lv_timer_create([](lv_timer_t *) { ESP.restart(); }, 700, NULL);
+      return;
+    }
+    case ROW_REMOTE: {
+      if (wifi_remote_on()) {  // back to BLE: only a restart brings the released stack back
+        haptic_click(2);
+        lv_timer_create([](lv_timer_t *) { ESP.restart(); }, 500, NULL);
+        return;
+      }
+      if (!wifi_store_remote().length()) {
+        haptic_buzz(1);
+        return;
+      }
+      wifi_remote_request();
+      haptic_click(2);
+      settings_page_refresh();
       return;
     }
     case ROW_WIFI_ADD: {  // the bridge syncs the Mac's current network (or asks for it); the W line brings it here

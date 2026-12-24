@@ -211,7 +211,8 @@ void wifi_store_persist();  // LVGL task only: writes NVS when something changed
 std::vector<WifiNet> wifi_store_list();  // + secrets.h's network as the seed
 int wifi_store_count();
 std::vector<String> wifi_store_urls();   // the bridge's LAN URLs, learnt first, BRIDGE_URL last
-void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<String> &lan);
+void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<String> &lan, const String &remote);
+String wifi_store_remote();             // the tunnel base for remote mode, "" when unknown (never printed)
 void wifi_store_add(const String &ssid, const String &pass);
 void wifi_store_forget(const String &ssid);
 String wifi_store_report();  // never a password
@@ -376,6 +377,9 @@ const String &device_key_id();                      // its 8-hex id (not secret)
 String device_key_line();                           // the E line's JSON for the relay — BLE only, never logged
 bool device_sign(HTTPClient &http, const char *method, const String &target, const String &body, String &nonce);
 bool device_answer_ok(const String &nonce, const String &body, const String &sig);
+void wifi_remote_request();                         // remote mode via the tunnel (BLE released until a restart)
+bool wifi_remote_on();
+void wifi_remote_tick();                            // LVGL task
 void wifi_tls_test(const String &base);             // tests: one signed HTTPS request, RAM sampled (T tls)
 void ble_release();                                 // OTA: BLE gone until reboot, its RAM to Wi-Fi
 bool ota_wanted();                                  // the Wi-Fi task: join and download
