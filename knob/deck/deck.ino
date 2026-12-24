@@ -101,6 +101,7 @@ void setup()
   lcd_lvgl_Init();
   lcd_bl_pwm_bsp_init(LCD_PWM_MODE_255);
   settings_apply();  // brightness and sound level from NVS
+  device_key_init();  // the knob's own key for signed Wi-Fi requests (made on the first boot)
   Serial.println(boot_note);
   if (crash_note.length()) Serial.println(crash_note);
   Serial.printf("Clawd: up · internal heap %u (largest %u) · psram %u\n",

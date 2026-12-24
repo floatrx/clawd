@@ -387,6 +387,16 @@ class Link:
             except Exception as error:  # a damaged line: the transcript may lose a word, the stream goes on
                 log(f"{self.name}: voice line dropped: {error}")
             return
+        if line.startswith("E "):  # the knob's own key (.work/plans/knob-device-key.md): to the bridge, never to the log
+            try:
+                key = json.loads(line[2:])
+                answer = bridge("POST", "/api/enrol", {"id": key.get("id"), "key": key.get("key")})
+                log(f"{self.name}: knob {key.get('id')} enrol → {'ok' if answer.get('ok') else answer.get('error')}")
+            except urllib.error.HTTPError as error:
+                log(f"{self.name}: knob enrol → HTTP {error.code}")
+            except Exception as error:
+                log(f"{self.name}: knob enrol failed: {type(error).__name__}")
+            return
         if not line.startswith("C "):
             if line:
                 log(f"knob ({self.name}) │ {line}")

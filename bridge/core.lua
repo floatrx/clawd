@@ -145,6 +145,58 @@ function core.authorized(headers, token)
   return false
 end
 
+--- A header's value by case-insensitive name, or nil.
+function core.header(headers, name)
+  name = name:lower()
+  for key, value in pairs(headers or {}) do
+    if type(key) == "string" and key:lower() == name and type(value) == "string" then return value end
+  end
+  return nil
+end
+
+core.SIGNED_WINDOW = 120  -- seconds a signed request's time may differ from the Mac's
+
+--- The string a knob signs (.work/plans/knob-device-key.md): method, target, time, nonce and the body's SHA-256.
+function core.signedText(method, target, time, nonce, bodyHash)
+  return table.concat({ method, target, time, nonce, bodyHash }, "\n")
+end
+
+--- Checks a request signed by an enrolled knob: X-Clawd-Device / -Time / -Nonce / -Sig. Returns the device id, or nil and
+--- a reason. `devices` maps id → key (hex text, also the HMAC key); `seen` remembers nonces (id .. nonce → expiry); `hmac`
+--- and `sha256` return lowercase hex (hs.hash.hmacSHA256 / hs.hash.SHA256 in the bridge). The bridge token never travels.
+function core.signedBy(req, devices, now, seen, hmac, sha256)
+  local h = req.headers
+  local id, time, nonce, sig = core.header(h, "X-Clawd-Device"), core.header(h, "X-Clawd-Time"),
+    core.header(h, "X-Clawd-Nonce"), core.header(h, "X-Clawd-Sig")
+  if not (id and time and nonce and sig) then return nil, "unsigned" end
+  local key = type(devices) == "table" and devices[id] or nil
+  if type(key) ~= "string" or key == "" then return nil, "unknown device" end
+  local t = tonumber(time)
+  if not t or math.abs(t - now) > core.SIGNED_WINDOW then return nil, "stale time" end
+  if #nonce < 16 or #nonce > 64 or not nonce:match("^%x+$") then return nil, "bad nonce" end
+  if seen[id .. nonce] then return nil, "replayed" end
+  local want = hmac(key, core.signedText(req.method, req.target, time, nonce, sha256(req.body or "")))
+  if want ~= sig:lower() then return nil, "bad signature" end
+  seen[id .. nonce] = now + 2 * core.SIGNED_WINDOW
+  return id
+end
+
+--- Drops expired nonces from `seen`.
+function core.pruneNonces(seen, now)
+  for key, expiry in pairs(seen) do
+    if expiry < now then seen[key] = nil end
+  end
+end
+
+--- A knob's enrolment {id, key}: the key is 64 hex, the id the first 8 hex of its SHA-256. Returns a problem or nil.
+function core.enrolProblem(message, sha256)
+  if type(message) ~= "table" or type(message.key) ~= "string" or not message.key:match("^%x+$") or #message.key ~= 64 then
+    return "the key must be 64 hex characters"
+  end
+  if message.id ~= sha256(message.key):sub(1, 8) then return "the id does not match the key" end
+  return nil
+end
+
 --- The ntfy JSON publish body for `event`. Only the worktree name and the kind — never prompt text.
 function core.ntfyMessage(event, repo, topic)
   local title = event.worktree

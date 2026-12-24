@@ -1017,12 +1017,7 @@ local function json(code, value) return hs.json.encode(value), code, JSON_HEADER
 
 --- The token-protected /api/* (protocol.md § HTTP), served on both ports. The callback must answer
 --- synchronously — hs.httpserver has no deferred response, hence no long-poll.
-local function onApi(method, route, query, headers, body)
-  local from = (headers or {})["X-Remote-Addr"] or "?"
-  if not core.authorized(headers, deckBridge.config.token) then
-    trail(string.format("401 %s %s from %s", method, route, from))
-    return json(401, { error = "unauthorized" })
-  end
+local function apiRoutes(method, route, query, headers, body, from)
   if demo.active() then  -- demo mode (bridge/demo.lua): invented workspaces for a recording
     local code, value = demo.api(method, route, query, route == "/api/mac" and macStatus() or nil)
     if code then return json(code, value) end
@@ -1072,10 +1067,79 @@ local function onApi(method, route, query, headers, body)
   return json(404, { error = "not found" })
 end
 
+-- The knobs' own keys (.work/plans/knob-device-key.md): id → key (hex), enrolled over the bonded BLE link through the relay.
+-- A knob signs each Wi-Fi request with its key and never holds the bridge token. Mode 600; never in the trail.
+local DEVICES_FILE = CONFIG_DIR .. "/devices.json"
+deckBridge.nonces = deckBridge.nonces or {}
+
+local function knobDevices()
+  local raw = readFile(DEVICES_FILE)
+  if not raw or raw == "" then return {} end
+  local ok, doc = pcall(hs.json.decode, raw)
+  return ok and type(doc) == "table" and doc or {}
+end
+
+local function saveDevices(devices)
+  local file = io.open(DEVICES_FILE, "w")
+  if not file then return "cannot write devices.json" end
+  file:write(next(devices) and hs.json.encode(devices, true) or "{}")
+  file:close()
+  os.execute("chmod 600 '" .. DEVICES_FILE .. "'")
+  return nil
+end
+
+--- POST /api/enrol on 7352 only (the relay, from the knob's E line over bonded BLE): trusts the knob's key at once
+--- (user, 2026-12-24: no dialog — the bonded link is the trust). Returns a problem or nil.
+local function enrolKnob(message)
+  local problem = core.enrolProblem(message, hs.hash.SHA256)
+  if problem then return problem end
+  local devices = knobDevices()
+  if devices[message.id] == message.key then return nil end
+  devices[message.id] = message.key
+  problem = saveDevices(devices)
+  if not problem then trail("knob " .. message.id .. " enrolled") end
+  return problem
+end
+
+--- Revokes a knob's key: hs -c 'deckBridge.revokeKnob("<id>")'. The knob is BLE-only until it enrols again.
+function deckBridge.revokeKnob(id)
+  local devices = knobDevices()
+  if not devices[id] then return "no knob " .. tostring(id) end
+  devices[id] = nil
+  local problem = saveDevices(devices)
+  trail("knob " .. id .. " revoked")
+  return problem or ("knob " .. id .. " revoked")
+end
+
+--- /api/* on both ports: the bearer token (watch, relay) or a knob's signature. A signed request gets a signed answer
+--- (hmac(key, nonce \n sha256(body))), so a knob can tell the real bridge from an mDNS look-alike.
+local function onApi(method, route, query, headers, body, target)
+  local from = (headers or {})["X-Remote-Addr"] or "?"
+  local device, key
+  if not core.authorized(headers, deckBridge.config.token) then
+    local now = os.time()
+    local devices = knobDevices()
+    local id, why = core.signedBy({ method = method, target = target or route, headers = headers, body = body },
+      devices, now, deckBridge.nonces, hs.hash.hmacSHA256, hs.hash.SHA256)
+    if not id then
+      trail(string.format("401 %s %s from %s (%s)", method, route, from, why))
+      return json(401, { error = "unauthorized" })
+    end
+    device, key = id, devices[id]
+    if math.random(50) == 1 then core.pruneNonces(deckBridge.nonces, now) end
+  end
+  local out, code, outHeaders = apiRoutes(method, route, query, headers, body, from)
+  if not device or route == "/api/firmware" then return out, code, outHeaders end  -- the image: its md5 came over BLE
+  local signed = {}
+  for name, value in pairs(outHeaders or {}) do signed[name] = value end
+  signed["X-Clawd-Sig"] = hs.hash.hmacSHA256(key, core.header(headers, "X-Clawd-Nonce") .. "\n" .. hs.hash.SHA256(out or ""))
+  return out, code, signed
+end
+
 --- Port 7353, the only port a LAN client or a tunnel may reach: /api/* and nothing else.
 local function onRemoteRequest(method, target, headers, body)
   local route, query = core.parseTarget(target)
-  if route:sub(1, 5) == "/api/" then return onApi(method, route, query, headers, body) end
+  if route:sub(1, 5) == "/api/" then return onApi(method, route, query, headers, body, target) end
   return json(404, { error = "not found" })
 end
 
@@ -1086,7 +1150,13 @@ local function onLocalRequest(method, target, headers, body)
     if not core.authorized(headers, deckBridge.config.token) then return json(401, { error = "unauthorized" }) end
     return json(200, { v = core.PROTOCOL, networks = wifiNetworks(), lan = deckBridge.lanURLs })
   end
-  if route:sub(1, 5) == "/api/" then return onApi(method, route, query, headers, body) end
+  if method == "POST" and route == "/api/enrol" then  -- localhost only: a key never arrives over the LAN or the tunnel
+    if not core.authorized(headers, deckBridge.config.token) then return json(401, { error = "unauthorized" }) end
+    local ok, message = pcall(hs.json.decode, body or "")
+    local problem = enrolKnob(ok and message or nil)
+    return json(problem and 400 or 200, { ok = problem == nil, error = problem })
+  end
+  if route:sub(1, 5) == "/api/" then return onApi(method, route, query, headers, body, target) end
   if method ~= "GET" or (route ~= "/" and route ~= "/index.html") then return "not found", 404, {} end
   local file = io.open(DIR .. "index.html", "r")
   if not file then return "index.html missing", 500, {} end

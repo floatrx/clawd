@@ -5,7 +5,7 @@
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <algorithm>
-#include "secrets.h"
+#include "secrets.h"  // BRIDGE_URL; the bridge token is not used here (device_key.cpp)
 
 #define FALLBACK_AFTER_MS 10000
 // Until the first BLE / USB link since boot, the fallback comes sooner: at boot BLE connects in ~2-6 s when the Mac is
@@ -203,31 +203,53 @@ static void pick_network()
   Serial.printf("wifi: %d on the air, %d known, joining %s (%d dBm)\n", n, (int)known.size(), ssid.c_str(), best_rssi);
 }
 
-static HTTPClient *open_request(HTTPClient &http, const String &path, int timeout)
+// Every request is signed with the knob's own key (device_key.cpp): no bridge token in this firmware. False while the
+// clock is unset. The answer's signature header is collected for device_answer_ok().
+static const char *ANSWER_HEADERS[] = {"X-Clawd-Sig"};
+static bool open_request(HTTPClient &http, const char *method, const String &path, const String &body, int timeout, String &nonce)
 {
   http.useHTTP10(true);  // no chunked encoding: the body length is known up front
   http.setTimeout(timeout);
   http.begin((bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]) + path);
-  http.addHeader("Authorization", String("Bearer ") + BRIDGE_TOKEN);
-  return &http;
+  http.collectHeaders(ANSWER_HEADERS, 1);
+  return device_sign(http, method, path, body, nonce);
 }
 
-// Reads a whole body: parsing straight from the socket gave up on a slow, lossy link.
+// A 401 means the bridge does not know this knob's key (not enrolled yet, or revoked): BLE enrols it again.
+static String refused(int code)
+{
+  if (code == 401) return L("bridge: key not accepted · connect BLE", "бридж: ключ не прийнято · підключи BLE");
+  return code > 0 ? "bridge HTTP " + String(code) : "bridge offline (" + String(code) + ")";
+}
+
+// Reads a whole body: parsing straight from the socket gave up on a slow, lossy link. The answer must carry the
+// bridge's signature over this request's nonce: an mDNS look-alike cannot make one.
 static bool get_body(const String &path, String &body, String &why)
 {
   HTTPClient http;
-  open_request(http, path, 5000);
+  String nonce;
+  if (!open_request(http, "GET", path, "", 5000, nonce)) {
+    http.end();
+    why = L("waiting for the clock", "чекаю годинник");
+    return false;
+  }
   int code = http.GET();
   if (code != 200) {
     http.end();
-    why = code > 0 ? "bridge HTTP " + String(code) : "bridge offline (" + String(code) + ")";
+    why = refused(code);
     return false;
   }
   int expected = http.getSize();
   body = http.getString();
+  String sig = http.header("X-Clawd-Sig");
   http.end();
   if (expected > 0 && (int)body.length() != expected) {
     why = "bridge: body cut short";
+    return false;
+  }
+  if (!device_answer_ok(nonce, body, sig)) {
+    why = L("bridge: answer not signed — not our Mac?", "бридж: відповідь без підпису — не наш Мак?");
+    if (bridge_urls.size() > 1) url_at = (url_at + 1) % bridge_urls.size();
     return false;
   }
   return true;
@@ -244,17 +266,25 @@ static bool undelivered(int code)
 static bool send_command(const Command &c)
 {
   HTTPClient http;
-  open_request(http, "/api/cmd", 3000);
+  String nonce;
+  if (!open_request(http, "POST", "/api/cmd", c.body, 3000, nonce)) {
+    http.end();
+    return false;  // no clock yet: kept for a retry, nothing went out
+  }
   http.addHeader("Content-Type", "application/json");
   int code = http.POST(c.body);
   String note;
   bool ok = false;
   if (code == 200) {
+    String answer = http.getString();
     JsonDocument ack;
-    if (!deserializeJson(ack, http.getString())) {
+    if (!device_answer_ok(nonce, answer, http.header("X-Clawd-Sig"))) note = L("answer not signed", "відповідь без підпису");
+    else if (!deserializeJson(ack, answer)) {
       ok = ack["ok"] | false;
       note = ack["note"] | "";
     }
+  } else if (code == 401) {
+    note = L("key not accepted", "ключ не прийнято");
   }
   http.end();
   if (undelivered(code)) return false;

@@ -370,6 +370,12 @@ String claude_mood();
 
 // ota.cpp — a new build over Wi-Fi from the bridge (.work/plans/knob-ota.md)
 void ota_offer(const String &body, LinkKind via);  // the relay's U line
+class HTTPClient;
+void device_key_init();                             // setup(): the knob's own key, made once (device_key.cpp)
+const String &device_key_id();                      // its 8-hex id (not secret)
+String device_key_line();                           // the E line's JSON for the relay — BLE only, never logged
+bool device_sign(HTTPClient &http, const char *method, const String &target, const String &body, String &nonce);
+bool device_answer_ok(const String &nonce, const String &body, const String &sig);
 void ble_release();                                 // OTA: BLE gone until reboot, its RAM to Wi-Fi
 bool ota_wanted();                                  // the Wi-Fi task: join and download
 void ota_download(const String &base_url);          // the Wi-Fi task, once joined

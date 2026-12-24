@@ -86,7 +86,8 @@ void ota_download(const String &base_url)
   http.useHTTP10(true);
   http.setTimeout(15000);
   http.begin(base_url + "/api/firmware");
-  http.addHeader("Authorization", String("Bearer ") + BRIDGE_TOKEN);
+  String nonce;  // signed like every request (device_key.cpp); the image itself is checked by the md5 from the BLE offer
+  device_sign(http, "GET", "/api/firmware", "", nonce);
   int code = http.GET();
   if (code != 200) {
     http.end();

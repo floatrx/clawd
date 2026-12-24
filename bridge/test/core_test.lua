@@ -616,4 +616,44 @@ test("gitStatusOf / numstatOf / tokens / pathOf / repoRootOf / chunks", function
   eq(fc.duration(47, true), "47 хв"); eq(fc.duration(125, false), "2 h 05")
 end)
 
+-- Signed knob requests (.work/plans/knob-device-key.md). hs.hash gives the real HMAC / SHA-256 here.
+local KEY = string.rep("ab", 32)
+local KID = hs.hash.SHA256(KEY):sub(1, 8)
+local function signedReq(over)
+  local r = { method = "GET", target = "/api/state", body = "", time = "1000", nonce = "0123456789abcdef" }
+  for k, v in pairs(over or {}) do r[k] = v end
+  local sig = r.sig or hs.hash.hmacSHA256(KEY, core.signedText(r.method, r.target, r.time, r.nonce, hs.hash.SHA256(r.body)))
+  return { method = r.method, target = r.target, body = r.body,
+    headers = { ["X-Clawd-Device"] = r.id or KID, ["X-Clawd-Time"] = r.time, ["X-Clawd-Nonce"] = r.nonce, ["x-clawd-sig"] = sig } }
+end
+local function check(req, seen) return core.signedBy(req, { [KID] = KEY }, 1000, seen or {}, hs.hash.hmacSHA256, hs.hash.SHA256) end
+
+test("signedBy accepts a fresh request from an enrolled knob", function()
+  eq(check(signedReq()), KID)
+end)
+test("signedBy refuses a replayed nonce", function()
+  local seen = {}
+  eq(check(signedReq(), seen), KID)
+  eq(select(2, check(signedReq(), seen)), "replayed")
+end)
+test("signedBy refuses an old time, a wrong signature, an unknown knob, no headers", function()
+  eq(select(2, check(signedReq({ time = "800" }))), "stale time")
+  eq(select(2, check(signedReq({ sig = string.rep("0", 64) }))), "bad signature")
+  eq(select(2, check(signedReq({ id = "deadbeef" }))), "unknown device")
+  eq(select(2, check({ method = "GET", target = "/api/state", headers = {} })), "unsigned")
+end)
+test("signedBy binds the body and the target", function()
+  local req = signedReq({ method = "POST", target = "/api/cmd", body = '{"cmd":"go"}' })
+  req.body = '{"cmd":"say","text":"rm -rf"}'
+  eq(select(2, check(req)), "bad signature")
+  local moved = signedReq()
+  moved.target = "/api/firmware"
+  eq(select(2, check(moved)), "bad signature")
+end)
+test("enrolProblem wants 64 hex and the matching id", function()
+  eq(core.enrolProblem({ id = KID, key = KEY }, hs.hash.SHA256), nil)
+  eq(core.enrolProblem({ id = "00000000", key = KEY }, hs.hash.SHA256), "the id does not match the key")
+  eq(core.enrolProblem({ id = KID, key = "short" }, hs.hash.SHA256), "the key must be 64 hex characters")
+end)
+
 return string.format("%d passed, %d failed\n%s", passed, failed, table.concat(notes, "\n"))

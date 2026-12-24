@@ -571,6 +571,8 @@ static void dispatch_task(void *)
     static bool crash_told = false;  // the relay turns "L crash: …" into a Telegram message
     if (!boot_told && link == LINK_BLE) boot_told = ble_send_line("L " + boot_note + " · heap " + String(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
     if (boot_told && !crash_told && link == LINK_BLE) crash_told = !crash_note.length() || ble_send_line("L " + crash_note);
+    static bool key_told = false;  // the knob's key to the bridge once a boot, over bonded BLE only (device_key.cpp)
+    if (boot_told && !key_told && link == LINK_BLE) key_told = ble_send_line("E " + device_key_line());
     static String ota_line;  // a failed OTA's reason, told once BLE is back
     if (!ota_line.length()) ota_line = ota_take_result();
     if (ota_line.length() && link == LINK_BLE && ble_send_line(ota_line)) ota_line = "";
