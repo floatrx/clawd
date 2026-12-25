@@ -76,7 +76,14 @@ FEEDS_ITEMS = 30
 DAY_S = 60.0  # GET /api/day: the timeline moves a minute at a time  # GET /api/mac: CPU is measured between two calls, so not much faster
 
 
+LOG_DAY = [""]  # the log has times only: a date line opens each new day (2026-12-25: three days read as one evening)
+
+
 def log(text):
+    day = time.strftime("%Y-%m-%d")
+    if day != LOG_DAY[0]:
+        LOG_DAY[0] = day
+        print(f"── {day} ──", file=sys.stderr, flush=True)
     print(time.strftime("%H:%M:%S"), text, file=sys.stderr, flush=True)
 
 
@@ -281,6 +288,7 @@ class Link:
         self.alive = True
         self.watch = ""          # the agent whose detail the knob wants
         self.last_detail = None
+        self.detail_error = None  # (agent id, error) of the last failed detail fetch, logged once
         self.last_state = None
         self.last_full = 0.0
         self.last_extra = {}     # the last M / Y / P / R line sent, by letter (G: by app): each goes again only on change
@@ -374,8 +382,15 @@ class Link:
             try:
                 detail = encode("D", trim_detail(bridge("GET", "/api/agent?id=" + urllib.parse.quote(self.watch))))
             except Exception as error:
-                log(f"{self.name}: detail failed: {error}")
+                # Once per agent and error, not every second: a watched agent the bridge does not know (closed, or the
+                # demo bridge) wrote 2917 identical lines on 2026-12-23.
+                if self.detail_error != (self.watch, str(error)):
+                    self.detail_error = (self.watch, str(error))
+                    log(f"{self.name}: detail failed: {error} (logged once until it recovers)")
                 return
+            if self.detail_error:
+                log(f"{self.name}: detail back")
+                self.detail_error = None
             if detail != self.last_detail:
                 self.send(detail)
                 self.last_detail = detail

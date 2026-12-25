@@ -64,10 +64,17 @@ local PANEL = { w = 560, h = 540 }
 --- Test trail: every command, event and change of Orca's active workspace, for reading while testing.
 --- Millisecond stamps, so "tap → Orca focus within 1 s" can be read off the trail.
 local LOG = "/tmp/orca-deck-bridge.log"
+local trailDay = nil  -- the trail has times only: a date line opens each new day (three days once read as one evening)
+
 local function trail(message)
   local file = io.open(LOG, "a")
   if not file then return end
   local now = hs.timer.secondsSinceEpoch()
+  local day = os.date("%Y-%m-%d", math.floor(now))
+  if day ~= trailDay then
+    trailDay = day
+    file:write("── " .. day .. " ──\n")
+  end
   file:write(string.format("%s.%03d %s\n", os.date("%H:%M:%S", math.floor(now)), math.floor((now % 1) * 1000), message))
   file:close()
 end
