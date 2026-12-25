@@ -13,11 +13,11 @@ static std::vector<int> row_kind;     // ROW_* below
 static std::vector<int> row_index;    // the variant / option index
 
 enum { ROW_VARIANT, ROW_SEND, ROW_OPTION, ROW_PICK, ROW_STEP, ROW_ORCA };
-// Orca 1.4.321 takes an answer to an agent's question only from Orca desktop or a paired phone: the bridge's
-// respondToQuestion fails with "Only a person using Orca desktop or mobile can answer agent session prompts". So the
-// page shows the question and its options as text, and its one button opens the session in Orca (user, 2026-12-23:
-// «Відкрити в Orca»). Flip this back only if Orca lets a local client answer again.
-static constexpr bool ORCA_TAKES_ANSWERS = false;
+// Orca 1.4.321 takes an answer to an agent's question only from Orca desktop or a paired phone. The bridge answers
+// anyway without posing as one (agent.cjs answer): on Orca's refusal it stops the turn and sends the picked labels as
+// a plain message (user, 2026-12-24: the knob must answer while the Mac is out of reach). false = the question and
+// its options as text plus one "Answer in Orca" button.
+static constexpr bool ORCA_TAKES_ANSWERS = true;
 static bool opened_in_orca = false;  // the button was tapped for this question: its label says to answer there
 
 static String agent_id, agent_bucket, agent_worktree;
@@ -191,7 +191,7 @@ static void rebuild()
     if (page_detail.answerable) {
       for (size_t i = 0; i < page_detail.options.size(); i++) add_row(page_detail.options[i].label, ROW_OPTION, i);
     } else {
-      add_row("answer it in Orca", ROW_OPTION, -1);
+      add_row(opened_in_orca ? L("Opened · answer in Orca", "Відкрито · відповідай в Orca") : L("Answer in Orca →", "Відповісти в Orca →"), ROW_ORCA, 0);  // free text only
     }
   } else if (loaded && working) {
     add_status(L("Working…", "Працює…"));  // plain grey with a spinner, not a row: nothing to pick (user, 2026-11-14)

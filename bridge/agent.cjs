@@ -11,8 +11,10 @@
 //           the newest pending question the user can act on (an AskUserQuestion), as Orca's renderer finds it.
 // say     → {"sent": true, "dispatch": <agent.send status>} — Orca's `agent.send` RPC (the `orca agent send`
 //           path): the server builds the message; a busy chat queues it behind the running turn.
-// answer  → {"answered": true} — stdin {"itemId", "revision", "optionId"}; agentSession.respondToQuestion with
-//           the envelope Orca's renderer builds (fingerprint method "agentSession.respondTo:question").
+// answer  → {"answered": true[, "via": "message"]} — stdin {"itemId", "revision", "optionId" | "answers"};
+//           agentSession.respondToQuestion with the envelope Orca's renderer builds (fingerprint method
+//           "agentSession.respondTo:question"). Orca 1.4.321 refuses that from the bridge, so on its refusal the
+//           turn is stopped and the picked labels go as a plain message ("via": "message").
 // context → {"used", "window", "percentage", "model"} — the latest turn's contextUsage (the knob's Context app).
 // stop    → {"stopped": true} — agentSession.cancel without a turn id: stops what is in flight (Orca's Stop).
 // Every failure prints {"error": …} and exits 1. The text is read from stdin so it never shows up in `ps`.
@@ -101,6 +103,57 @@ function pendingQuestion(page) {
   return null;
 }
 
+// Orca's refusal of an answer from anything but its own desktop / mobile clients (orcad-server.js, vou()).
+const ONLY_A_PERSON = /Only a person using Orca desktop or mobile/;
+
+// agentSession.cancel without a turn id: stops what is in flight (Orca's Stop button).
+async function cancel(client, page) {
+  const fields = {};
+  const envelope = {
+    sessionId,
+    clientOperationId: `${Date.now()}-${randomBytes(16).toString("hex")}`,
+    expectedRuntimeFence: page.fence ?? null,
+    payloadFingerprint: mutation.structuredAgentSessionPayloadFingerprint({ method: "agentSession.cancel", sessionId, fields }),
+  };
+  const answer = (await client.call("agentSession.cancel", { envelope, ...fields })).result;
+  if (!answer || answer.ok !== true) {
+    throw new Error(answer?.refusal?.details?.reason || answer?.refusal?.code || "stop refused");
+  }
+}
+
+// The picked options as the text a person would type: one line per question, the option labels in the order
+// the question lists them. Throws when an id is not an option of the pending question (a stale pick).
+function answerText(question, request) {
+  const questions = question.questions || [{ id: null, text: question.text, options: question.options }];
+  const picks = Array.isArray(request.answers)
+    ? request.answers
+    : [{ questionId: questions[0].id, optionIds: [request.optionId] }];
+  const lines = picks.map((pick) => {
+    const asked = questions.find((q) => q.id === pick.questionId) || (questions.length === 1 ? questions[0] : null);
+    if (!asked) throw new Error("answer names an unknown question");
+    const labels = asked.options.filter((option) => (pick.optionIds || []).includes(option.id)).map((option) => option.label);
+    if (labels.length !== (pick.optionIds || []).length || labels.length === 0) throw new Error("answer names an unknown option");
+    return `«${asked.text}» → ${labels.join(", ")}`;
+  });
+  return lines.length === 1 ? `Відповідь на твоє питання ${lines[0]}` : `Відповіді на твої питання:\n${lines.join("\n")}`;
+}
+
+// The fallback for Orca's refusal: stop the turn, wait until it has ended (a send into a stopping turn lands in
+// the queue, and Orca pauses the queue after a Stop), then send the answer as a person's message.
+async function answerAsMessage(client, page, request) {
+  const question = pendingQuestion(page);
+  if (!question || question.itemId !== request.itemId) throw new Error("the question is no longer pending");
+  const text = answerText(question, request);
+  await cancel(client, page);
+  for (let waited = 0; ; waited += 500) {
+    if ((await tail(client)).working !== true) break;
+    if (waited >= 15000) throw new Error("the turn did not stop");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const sent = (await client.call("agent.send", { id: "orca_session_id:" + sessionId, text })).result;
+  if (!sent || sent.status === "refused") throw new Error(sent?.message || sent?.code || "send refused");
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let data = "";
@@ -131,18 +184,7 @@ function readStdin() {
     return;
   }
   if (mode === "stop") {  // the knob's Turns app: stop whatever the session has in flight (Orca's Stop button)
-    const page = await tail(client);
-    const fields = {};
-    const envelope = {
-      sessionId,
-      clientOperationId: `${Date.now()}-${randomBytes(16).toString("hex")}`,
-      expectedRuntimeFence: page.fence ?? null,
-      payloadFingerprint: mutation.structuredAgentSessionPayloadFingerprint({ method: "agentSession.cancel", sessionId, fields }),
-    };
-    const answer = (await client.call("agentSession.cancel", { envelope, ...fields })).result;
-    if (!answer || answer.ok !== true) {
-      throw new Error(answer?.refusal?.details?.reason || answer?.refusal?.code || "stop refused");
-    }
+    await cancel(client, await tail(client));
     process.stdout.write(JSON.stringify({ stopped: true }) + "\n");
     return;
   }
@@ -168,7 +210,17 @@ function readStdin() {
         method: "agentSession.respondTo:question", sessionId, fields,
       }),
     };
-    const answer = (await client.call("agentSession.respondToQuestion", { envelope, ...fields })).result;
+    let answer;
+    try {
+      answer = (await client.call("agentSession.respondToQuestion", { envelope, ...fields })).result;
+    } catch (error) {
+      if (!ONLY_A_PERSON.test(String(error?.message ?? error))) throw error;
+      // Orca 1.4.321+ takes answers from its desktop / mobile clients only. The bridge never poses as one: it
+      // stops the turn (which closes the question, as Esc does) and sends the picked options as a plain message.
+      await answerAsMessage(client, page, request);
+      process.stdout.write(JSON.stringify({ answered: true, via: "message" }) + "\n");
+      return;
+    }
     if (!answer || answer.ok !== true) {
       throw new Error(answer?.refusal?.details?.reason || answer?.refusal?.code || "answer refused");
     }
