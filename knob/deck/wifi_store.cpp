@@ -24,6 +24,7 @@ static SemaphoreHandle_t mux;
 static std::vector<WifiNet> nets;
 static std::vector<String> urls;
 static String remote;  // the tunnel's base URL for remote mode (.work/plans/knob-remote.md), from the W line
+static String home;    // the network where the bridge last answered on the LAN: remote mode's way back (never printed)
 static volatile bool dirty = false;
 
 static void lock() { xSemaphoreTake(mux, portMAX_DELAY); }
@@ -34,7 +35,8 @@ void wifi_store_load()
   if (!mux) mux = xSemaphoreCreateMutex();
   Preferences prefs;
   prefs.begin("wifi", true);
-  String raw = prefs.getString("nets", "[]"), lan = prefs.getString("lan", "[]"), far = prefs.getString("remote", "");
+  String raw = prefs.getString("nets", "[]"), lan = prefs.getString("lan", "[]"), far = prefs.getString("remote", ""),
+         at_home = prefs.getString("home", "");
   prefs.end();
   JsonDocument doc;
   lock();
@@ -48,6 +50,7 @@ void wifi_store_load()
     for (JsonVariant v : u.as<JsonArray>()) urls.push_back(v.as<String>());
   }
   remote = far;
+  home = at_home;
   unlock();
 }
 
@@ -64,7 +67,7 @@ void wifi_store_persist()
     a.add(n.from_mac ? 1 : 0);
   }
   for (const String &url : urls) u.add(url);
-  String far = remote;
+  String far = remote, at_home = home;
   unlock();
   String raw, lan;
   serializeJson(doc, raw);
@@ -74,6 +77,7 @@ void wifi_store_persist()
   prefs.putString("nets", raw);
   prefs.putString("lan", lan);
   prefs.putString("remote", far);
+  prefs.putString("home", at_home);
   prefs.end();
   Serial.printf("wifi store: %d networks saved\n", (int)nets.size());
 }
@@ -147,6 +151,22 @@ String wifi_store_remote()
   return out;
 }
 
+// The home network: where the bridge last answered on the LAN (any task; NVS is written by wifi_store_persist).
+String wifi_store_home()
+{
+  lock();
+  String out = home;
+  unlock();
+  return out;
+}
+
+void wifi_store_set_home(const String &ssid)
+{
+  lock();
+  if (ssid.length() && ssid != home) home = ssid, dirty = true;
+  unlock();
+}
+
 // A network typed on the knob, after it joined (LVGL task).
 void wifi_store_add(const String &ssid, const String &pass)
 {
@@ -170,6 +190,7 @@ String wifi_store_report()  // SSIDs, where they came from, and password lengths
 {
   String out = "wifi store:";
   for (const WifiNet &n : wifi_store_list()) out += " " + n.ssid + (n.from_mac ? "(mac," : "(") + String(n.pass.length()) + ")";
-  out += " · urls " + String((int)wifi_store_urls().size()) + " · remote " + (wifi_store_remote().length() ? "known" : "none");
+  out += " · urls " + String((int)wifi_store_urls().size()) + " · remote " + (wifi_store_remote().length() ? "known" : "none") +
+         " · home " + (wifi_store_home().length() ? "known" : "none");
   return out;
 }

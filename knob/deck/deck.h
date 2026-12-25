@@ -213,6 +213,8 @@ int wifi_store_count();
 std::vector<String> wifi_store_urls();   // the bridge's LAN URLs, learnt first, BRIDGE_URL last
 void wifi_store_set_mac(const std::vector<WifiNet> &mac, const std::vector<String> &lan, const String &remote);
 String wifi_store_remote();             // the tunnel base for remote mode, "" when unknown (never printed)
+String wifi_store_home();               // the network where the bridge last answered on the LAN, "" when unknown
+void wifi_store_set_home(const String &ssid);
 void wifi_store_add(const String &ssid, const String &pass);
 void wifi_store_forget(const String &ssid);
 String wifi_store_report();  // never a password
@@ -381,6 +383,7 @@ void wifi_voice_line(const String &line);           // remote mode: a dictation 
 void link_transcript(const String &text, const String &error);  // a transcript from any route (X line / remote)
 bool device_answer_ok(const String &nonce, const String &body, const String &sig);
 void wifi_remote_request();                         // remote mode via the tunnel (BLE released until a restart)
+void wifi_remote_test_auto();                       // tests: remote mode as the fallback enters it (the home check ends it)
 bool wifi_remote_on();
 void wifi_remote_tick();                            // LVGL task
 void wifi_tls_test(const String &base);             // tests: one signed HTTPS request, RAM sampled (T tls)

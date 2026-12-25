@@ -827,7 +827,7 @@ static void run_test(const String &line)
   else if (verb == "fly") fly_away(arg.length() ? arg : "запусти тести");  // tests: a sent text flying away
   else if (verb == "wifi") Serial.println(wifi_store_report());
   else if (verb == "tls" && arg.startsWith("https://")) wifi_tls_test(arg);
-  else if (verb == "remote") wifi_remote_request(), Serial.println(wifi_store_remote().length() ? "remote: requested" : "remote: no tunnel known");  // tests  // tests: TLS memory (knob-remote.md phase 0)
+  else if (verb == "remote") (arg == "auto" ? wifi_remote_test_auto() : wifi_remote_request()), Serial.println(wifi_store_remote().length() ? "remote: requested" : "remote: no tunnel known");  // tests  // tests: TLS memory (knob-remote.md phase 0)
   else if (verb == "shot") screenshot();
   else if (verb == "rec") rec_start(arg);
   else if (verb == "bat") Serial.println(battery_report());

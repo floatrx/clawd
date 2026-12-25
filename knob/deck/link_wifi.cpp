@@ -41,6 +41,13 @@ void wifi_remote_request()  // any task: the Settings row, or the fallback that 
   if (wifi_store_remote().length()) remote_wanted = true;
 }
 
+// Tests: remote mode as the fallback would choose it, so the home check may end it (T remote auto).
+void wifi_remote_test_auto()
+{
+  remote_auto = true;
+  wifi_remote_request();
+}
+
 bool wifi_remote_on() { return remote_on; }
 
 void wifi_remote_tick()  // LVGL task: BLE is released here, never from a link task
@@ -69,6 +76,20 @@ static bool home_bridge_seen()
   if (!mdns_on) mdns_on = MDNS.begin("clawd-knob");
   if (!mdns_on) return false;
   return MDNS.queryService("clawd", "tcp") > 0;
+}
+
+// Remote mode on another network (a phone's hotspot): is the home network on the air? mDNS cannot see it from here,
+// so the knob scans (a few seconds; the TLS session survives it). -82 dBm: a home network barely heard from the
+// street would restart the knob into a link it cannot keep.
+static bool home_network_heard()
+{
+  String home = wifi_store_home();
+  if (!home.length() || WiFi.SSID() == home) return false;
+  int n = WiFi.scanNetworks();
+  bool heard = false;
+  for (int i = 0; i < n; i++) heard |= WiFi.SSID(i) == home && WiFi.RSSI(i) > -82;
+  WiFi.scanDelete();
+  return heard;
 }
 
 // The bridge publishes `_clawd._tcp` (bridge.lua, .work/plans/knob-wifi-auto.md § B): ask the network for it, so a
@@ -235,16 +256,22 @@ String wifi_join_state()
 }
 
 // The strongest network on the air that the store knows (by name or by its 2.4 GHz twin); none seen: the first stored.
+// The home network (where the bridge answered on the LAN) counts HOME_BONUS_DB stronger: back home with the phone's
+// hotspot in a pocket, the knob must join home, or remote mode would start again on the hotspot.
+#define HOME_BONUS_DB 15
 static void pick_network()
 {
   std::vector<WifiNet> known = wifi_store_list();
-  int n = WiFi.scanNetworks(), best_rssi = -1000;
+  String home = wifi_store_home();
+  int n = WiFi.scanNetworks(), best_rssi = -1000, best_score = -1000;
   ssid = known.empty() ? "" : known[0].ssid;
   pass = known.empty() ? "" : known[0].pass;
   for (int i = 0; i < n; i++) {
     for (const WifiNet &k : known) {
       String twin = wifi_band_twin(k.ssid);
-      if ((WiFi.SSID(i) == k.ssid || (twin.length() && WiFi.SSID(i) == twin)) && WiFi.RSSI(i) > best_rssi) {
+      int score = WiFi.RSSI(i) + (home.length() && WiFi.SSID(i) == home ? HOME_BONUS_DB : 0);
+      if ((WiFi.SSID(i) == k.ssid || (twin.length() && WiFi.SSID(i) == twin)) && score > best_score) {
+        best_score = score;
         best_rssi = WiFi.RSSI(i);
         ssid = WiFi.SSID(i);
         pass = k.pass;
@@ -630,8 +657,10 @@ static void wifi_task(void *)
     // Only a remote mode the fallback chose ends by itself; one the user chose stays until the Settings row restarts it.
     if (remote_on && remote_auto && millis() - home_checked > HOME_CHECK_MS) {
       home_checked = millis();
-      if (home_bridge_seen()) {  // back home: a restart brings BLE and the LAN back
-        Serial.println("remote: the home bridge is on this network · restarting for BLE");
+      bool bridge_here = home_bridge_seen();
+      if (bridge_here || home_network_heard()) {  // back home: a restart brings BLE and the LAN back
+        Serial.println(bridge_here ? "remote: the home bridge is on this network · restarting for BLE"
+                                   : "remote: the home network is on the air · restarting for BLE");
         delay(200);
         ESP.restart();
       }
@@ -646,7 +675,10 @@ static void wifi_task(void *)
     if (millis() - last_poll >= poll_ms) {
       last_poll = millis();
       if (!get_body("/api/state", body, why)) poll_failed(why);
-      else if (apply_state(body, (remote_on ? L("remote · ", "віддалено · ") : String("wifi ")) + String(last_rssi) + " dBm")) fails_in_row = 0;
+      else if (apply_state(body, (remote_on ? L("remote · ", "віддалено · ") : String("wifi ")) + String(last_rssi) + " dBm")) {
+        fails_in_row = 0;
+        if (!remote_on) wifi_store_set_home(WiFi.SSID());  // the bridge answered on the LAN: this network is home
+      }
       else poll_failed("bad json");
     }
     xSemaphoreTake(shared_mux, portMAX_DELAY);
