@@ -5,6 +5,7 @@
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <NetworkClientSecure.h>
+#include "mbedtls/base64.h"
 #include <algorithm>
 #include "secrets.h"  // BRIDGE_URL; the bridge token is not used here (device_key.cpp)
 
@@ -396,6 +397,78 @@ static void radio(bool on)
   }
 }
 
+// A remote dictation (.work/plans/knob-remote.md phase 3): the mic task's V lines are collected here as ADPCM in PSRAM, and
+// after its end the Wi-Fi task uploads the whole recording (signed POST /api/voice), then polls GET /api/voice?id= for the
+// text, which goes where the relay's X line goes. The text is never printed.
+#define VOICE_MAX (64 * 8000 + 1024)  // a dictation stops at 60 s; ADPCM is 8 KB a second
+static uint8_t *voice_buf = nullptr;
+static volatile size_t voice_len = 0;
+enum { VOICE_IDLE, VOICE_RECORDING, VOICE_READY };
+static volatile int voice_state = VOICE_IDLE;
+
+void wifi_voice_line(const String &line)  // the mic task
+{
+  if (line.startsWith("V {")) {
+    if (line.indexOf("\"start\"") > 0) {
+      if (!voice_buf) voice_buf = (uint8_t *)ps_malloc(VOICE_MAX);
+      voice_len = 0;
+      voice_state = voice_buf ? VOICE_RECORDING : VOICE_IDLE;
+    } else if (line.indexOf("\"end\"") > 0 && voice_state == VOICE_RECORDING) {
+      voice_state = VOICE_READY;
+    } else {
+      voice_state = VOICE_IDLE;  // cancelled
+    }
+    return;
+  }
+  if (voice_state != VOICE_RECORDING || line.length() < 3) return;
+  size_t out = 0;
+  if (voice_len + line.length() >= VOICE_MAX) return;
+  mbedtls_base64_decode(voice_buf + voice_len, VOICE_MAX - voice_len, &out, (const uint8_t *)line.c_str() + 2, line.length() - 2);
+  voice_len += out;
+}
+
+static void upload_voice()  // the Wi-Fi task
+{
+  voice_state = VOICE_IDLE;
+  size_t len = voice_len;
+  uint32_t started = millis();
+  HTTPClient &http = remote_http();
+  http.setTimeout(20000);
+  http.useHTTP10(false);
+  http.begin(*tls_client, remote_base + "/api/voice");
+  http.collectHeaders(ANSWER_HEADERS, 1);
+  String nonce, id;
+  if (!device_sign_bytes(http, "POST", "/api/voice", voice_buf, len, nonce)) {
+    http.end();
+    link_transcript("", L("no clock yet", "немає годинника"));
+    return;
+  }
+  http.addHeader("Content-Type", "application/octet-stream");
+  int code = http.POST(voice_buf, len);
+  String answer = code > 0 ? http.getString() : "";
+  bool signed_ok = device_answer_ok(nonce, answer, http.header("X-Clawd-Sig"));
+  http.end();
+  if (code < 0) remote_reset();
+  JsonDocument doc;
+  if (code == 202 && signed_ok && !deserializeJson(doc, answer)) id = doc["id"] | "";
+  if (!id.length()) {
+    link_transcript("", code == 202 ? L("answer not signed", "відповідь без підпису") : refused(code));
+    return;
+  }
+  Serial.printf("voice: %u bytes up in %u ms, id %s\n", (unsigned)len, (unsigned)(millis() - started), id.c_str());
+  for (int i = 0; i < 45; i++) {  // the transcription takes 1–4 s
+    vTaskDelay(pdMS_TO_TICKS(800));
+    String body, why;
+    if (!get_body("/api/voice?id=" + id, body, why)) continue;
+    JsonDocument v;
+    if (deserializeJson(v, body) || (v["pending"] | false)) continue;
+    Serial.printf("voice: %s in %u ms\n", v["error"].is<const char *>() ? "error" : "text", (unsigned)(millis() - started));
+    link_transcript(v["text"] | "", v["error"] | "");
+    return;
+  }
+  link_transcript("", L("transcription timed out", "розшифровка не встигла"));
+}
+
 // Tests only (.work/plans/knob-remote.md phase 0): `T tls <https base>` releases BLE, joins Wi-Fi and makes one signed HTTPS
 // request with the built-in CA bundle, sampling internal RAM every 2 ms — the peak cost of TLS next to LVGL. Then restarts
 // (BLE comes back only with a reboot). The URL is never printed.
@@ -546,6 +619,10 @@ static void wifi_task(void *)
     if (ota_wanted()) {
       ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);
       continue;  // a failed download comes back here with the offer cleared: the fallback rules again
+    }
+    if (remote_on && voice_state == VOICE_READY) {
+      upload_voice();
+      continue;
     }
     uint32_t poll_ms = remote_on ? REMOTE_POLL_MS : POLL_MS;  // the tunnel is slower; the battery lasts longer
     static uint32_t home_checked = 0;

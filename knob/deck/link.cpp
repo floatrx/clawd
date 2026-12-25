@@ -423,6 +423,10 @@ void handle_line(const String &line, LinkKind via)
 
 void push_voice(const String &line)
 {
+  if (wifi_remote_on()) {  // no relay to stream to: the recording goes up whole (link_wifi.cpp, POST /api/voice)
+    wifi_voice_line(line);
+    return;
+  }
   xSemaphoreTake(shared_mux, portMAX_DELAY);
   if (shared.voice.size() < 600) shared.voice.push_back(line);  // 19 s of audio waiting: the link is gone anyway
   xSemaphoreGive(shared_mux);
@@ -448,15 +452,20 @@ static void apply_day(const String &body)
   xSemaphoreGive(shared_mux);
 }
 
+void link_transcript(const String &text, const String &error)
+{
+  xSemaphoreTake(shared_mux, portMAX_DELAY);
+  shared.transcript = text;
+  shared.transcript_error = error;
+  shared.transcript_version++;
+  xSemaphoreGive(shared_mux);
+}
+
 static void apply_transcript(const String &body)
 {
   JsonDocument doc;
   if (deserializeJson(doc, body)) return;
-  xSemaphoreTake(shared_mux, portMAX_DELAY);
-  shared.transcript = doc["text"] | "";
-  shared.transcript_error = doc["error"] | "";
-  shared.transcript_version++;
-  xSemaphoreGive(shared_mux);
+  link_transcript(doc["text"] | "", doc["error"] | "");
 }
 
 void push_command(JsonDocument &body)

@@ -376,6 +376,9 @@ void device_key_init();                             // setup(): the knob's own k
 const String &device_key_id();                      // its 8-hex id (not secret)
 String device_key_line();                           // the E line's JSON for the relay — BLE only, never logged
 bool device_sign(HTTPClient &http, const char *method, const String &target, const String &body, String &nonce);
+bool device_sign_bytes(HTTPClient &http, const char *method, const String &target, const uint8_t *body, size_t len, String &nonce);
+void wifi_voice_line(const String &line);           // remote mode: a dictation is collected, then uploaded whole
+void link_transcript(const String &text, const String &error);  // a transcript from any route (X line / remote)
 bool device_answer_ok(const String &nonce, const String &body, const String &sig);
 void wifi_remote_request();                         // remote mode via the tunnel (BLE released until a restart)
 bool wifi_remote_on();

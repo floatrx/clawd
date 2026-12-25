@@ -20,12 +20,14 @@ static String hex(const uint8_t *bytes, size_t n)
   return out;
 }
 
-static String sha256_hex(const String &text)
+static String sha256_bytes(const uint8_t *data, size_t len)
 {
   uint8_t out[32];
-  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)text.c_str(), text.length(), out);
+  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), data, len, out);
   return hex(out, sizeof out);
 }
+
+static String sha256_hex(const String &text) { return sha256_bytes((const uint8_t *)text.c_str(), text.length()); }
 
 static String hmac_hex(const String &text)
 {
@@ -58,7 +60,7 @@ String device_key_line() { return "{\"id\":\"" + key_id + "\",\"key\":\"" + key_
 
 // Signs a request on `http` (after begin): method, target, time, nonce and the body's SHA-256 — the bridge's
 // core.signedText. False while the clock is unset (the bridge allows ±120 s).
-bool device_sign(HTTPClient &http, const char *method, const String &target, const String &body, String &nonce)
+static bool sign_hash(HTTPClient &http, const char *method, const String &target, const String &body_hash, String &nonce)
 {
   time_t now = time(nullptr);
   if (now < 1700000000) return false;
@@ -66,12 +68,23 @@ bool device_sign(HTTPClient &http, const char *method, const String &target, con
   esp_fill_random(raw, sizeof raw);
   nonce = hex(raw, sizeof raw);
   String t = String((long)now);
-  String text = String(method) + "\n" + target + "\n" + t + "\n" + nonce + "\n" + sha256_hex(body);
+  String text = String(method) + "\n" + target + "\n" + t + "\n" + nonce + "\n" + body_hash;
   http.addHeader("X-Clawd-Device", key_id);
   http.addHeader("X-Clawd-Time", t);
   http.addHeader("X-Clawd-Nonce", nonce);
   http.addHeader("X-Clawd-Sig", hmac_hex(text));
   return true;
+}
+
+bool device_sign(HTTPClient &http, const char *method, const String &target, const String &body, String &nonce)
+{
+  return sign_hash(http, method, target, sha256_hex(body), nonce);
+}
+
+// A binary body (a recording): a String would stop at its first zero byte.
+bool device_sign_bytes(HTTPClient &http, const char *method, const String &target, const uint8_t *body, size_t len, String &nonce)
+{
+  return sign_hash(http, method, target, sha256_bytes(body, len), nonce);
 }
 
 // The bridge signs its answer to a signed request: hmac(key, nonce \n sha256(body)). Anything else is not our bridge.
