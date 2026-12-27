@@ -26,6 +26,7 @@ static int main_focus = 0;   // the hub's row while the folder is open: swipe do
 #define APPS (in_dev ? DEV_APPS : MAIN_APPS)
 #define APP_COUNT (in_dev ? DEV_COUNT : MAIN_COUNT)
 static int focus = 0;  // the centre row's app
+static bool pressed_row = false;  // the centre row is shrunk under the finger
 
 static const int SLOTS = 5;  // rows on screen: the centre one and two on each side
 static lv_obj_t *page, *link_label, *via_label, *folder_label, *hub_rim;
@@ -317,6 +318,21 @@ void hub_open(const App *app)
   }
 }
 
+// The opened app's page enters (motion.h page_enter): the one full-size visible page on the screen that is not the
+// hub's. Claude has no page of its own (its widgets sit on the screen, the dial among them); Clawd, Snake and Catch
+// move their own objects — those open as before.
+static void enter_page(const App *app)
+{
+  if (app == &app_deck || app == &app_pet || app == &app_snake) return;
+  lv_obj_t *scr = lv_scr_act();
+  for (int i = (int)lv_obj_get_child_cnt(scr) - 1; i >= 0; i--) {
+    lv_obj_t *o = lv_obj_get_child(scr, i);
+    if (o == page || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_width(o) < 360 || lv_obj_get_height(o) < 360) continue;
+    if (lv_obj_get_child_cnt(o) == 0) continue;  // a canvas, not a page
+    return page_enter(o);
+  }
+}
+
 static void open_app(int i)
 {
   if (i < 0 || i >= APP_COUNT) return;
@@ -335,6 +351,7 @@ static void open_app(int i)
   lv_obj_add_flag(page, LV_OBJ_FLAG_HIDDEN);
   haptic_click();
   current->show();
+  enter_page(current);
 }
 
 void hub_home()
@@ -520,8 +537,14 @@ static void on_pressed(lv_event_t *)
   pressed = true;
   gestured = false;
   buddy_input();
+  // The hub's centre row gives under the finger (the row a tap opens).
+  if (!current && !booting && !settings.hub_grid && !cc_is_open()) press_scale(rows[SLOTS / 2], pressed_row = true);
 }
-static void on_released(lv_event_t *) { pressed = false; }
+static void on_released(lv_event_t *)
+{
+  pressed = false;
+  if (pressed_row) press_scale(rows[SLOTS / 2], pressed_row = false);
+}
 
 static void fade_row(void *row, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)row, v, 0); }
 

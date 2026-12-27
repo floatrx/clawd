@@ -72,3 +72,48 @@ void list_glide(lv_obj_t *const *objs, int count, int dy)
     lv_anim_start(&a);  // replaces a glide still running on this object
   }
 }
+
+// ---- the press and the page entrance (motion.h) ----
+static void size_w(void *obj, int32_t v) { lv_obj_set_style_transform_width((lv_obj_t *)obj, v, 0); }
+static void size_h(void *obj, int32_t v) { lv_obj_set_style_transform_height((lv_obj_t *)obj, v, 0); }
+
+void press_scale(lv_obj_t *obj, bool down)
+{
+  if (!obj) return;
+  int w = lv_obj_get_width(obj), h = lv_obj_get_height(obj);
+  int dw = down ? -max(4, w * 3 / 100) : 0, dh = down ? -max(2, h * 3 / 100) : 0;  // 94 % of the size, as a press
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, obj);
+  lv_anim_set_time(&a, MOTION_FAST);
+  lv_anim_set_path_cb(&a, down ? lv_anim_path_ease_out : lv_anim_path_overshoot);
+  lv_anim_set_values(&a, lv_obj_get_style_transform_width(obj, 0), dw);
+  lv_anim_set_exec_cb(&a, size_w);
+  lv_anim_start(&a);
+  lv_anim_set_values(&a, lv_obj_get_style_transform_height(obj, 0), dh);
+  lv_anim_set_exec_cb(&a, size_h);
+  lv_anim_start(&a);
+}
+
+void page_enter(lv_obj_t *page)
+{
+  if (!page) return;
+  uint32_t n = lv_obj_get_child_cnt(page);
+  for (uint32_t i = 0; i < n; i++) {
+    lv_obj_t *child = lv_obj_get_child(page, i);
+    if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
+    lv_area_t at;
+    lv_obj_get_coords(child, &at);
+    int delay = max(0, min(80, (at.y1 - 40) / 4));  // top first: a wave down the page
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, child);
+    lv_anim_set_values(&a, 14, 0);
+    lv_anim_set_time(&a, MOTION_SLOW - 80);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, glide_y);
+    lv_obj_set_style_translate_y(child, 14, 0);  // already down while it waits its turn
+    lv_anim_start(&a);
+  }
+}
