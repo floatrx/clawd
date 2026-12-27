@@ -350,6 +350,7 @@ void banner_history_clear();
 void grid_create(lv_obj_t *parent);
 void grid_show(bool on);
 void grid_set(const App *const *apps, int count, int focus);  // the list and the focused icon; the grid eases to it
+lv_obj_t *grid_icon(int i);  // icon i's circle (a press gives under the finger), nullptr when out of range
 int grid_hit(int x, int y);  // the icon under a touch (centre-relative px), -1 for none
 bool grid_place(int i, int &x, int &y);  // where icon i is drawn (centre-relative); false when off screen
 void grid_tick(uint32_t now);

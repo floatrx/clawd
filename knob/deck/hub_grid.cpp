@@ -28,6 +28,7 @@ static const App *const *apps = nullptr;
 static int count = 0, focus = 0;
 static float scroll = 0, target = 0;   // the grid's vertical offset (px): eases to `target`
 static float pan = 0, pan_target = 0;  // and its sideways one: the focused icon always sits in the middle, biggest
+static float ring_pad = 12;            // the focus ring's gap round its icon: a new focus starts it tight, it breathes out
 static uint32_t last_frame = 0, last_draw = 0;
 static bool shown = false;
 struct Place { float x, y, size; bool visible; };
@@ -130,7 +131,7 @@ static void layout()
     if (canvases[i]) lv_obj_center(canvases[i]);
   }
   if (focus < count && places[focus].visible) {
-    int size = (int)places[focus].size + 12;
+    int size = (int)(places[focus].size + ring_pad);
     lv_obj_set_size(ring, size, size);
     lv_obj_align(ring, LV_ALIGN_CENTER, (int)places[focus].x, (int)places[focus].y);
     lv_obj_clear_flag(ring, LV_OBJ_FLAG_HIDDEN);
@@ -164,7 +165,9 @@ void grid_set(const App *const *list, int n, int f)
   bool fresh = list != apps || n != count;
   apps = list;
   count = min(n, MAX_ICONS);
+  int was = focus;
   focus = max(0, min(count - 1, f));
+  if (!fresh && focus != was) ring_pad = 2;  // the ring lands on the new icon tight and opens out (grid_tick)
   float gx, gy;
   grid_xy(focus, gx, gy);
   target = -gy;
@@ -196,6 +199,8 @@ bool grid_place(int i, int &x, int &y)
   return true;
 }
 
+lv_obj_t *grid_icon(int i) { return i >= 0 && i < count ? icons[i] : nullptr; }
+
 int grid_hit(int x, int y)
 {
   int best = -1;
@@ -216,8 +221,12 @@ void grid_tick(uint32_t now)
     float dt = min(0.05f, (now - last_frame) / 1000.0f), k = fminf(1.0f, dt * GLIDE);
     scroll += (target - scroll) * k;
     pan += (pan_target - pan) * k;
+    ring_pad = fminf(12, ring_pad + (12 - ring_pad) * k + 0.4f);
     if (fabsf(scroll - target) <= 0.3f) scroll = target;
     if (fabsf(pan - pan_target) <= 0.3f) pan = pan_target;
+    layout();
+  } else if (ring_pad < 12) {  // the glide's layout() already carries the ring; on its own it opens out here
+    ring_pad = fminf(12, ring_pad + (12 - ring_pad) * fminf(1.0f, min(0.05f, (now - last_frame) / 1000.0f) * GLIDE) + 0.4f);
     layout();
   }
   last_frame = now;

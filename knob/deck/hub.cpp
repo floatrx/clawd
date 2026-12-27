@@ -26,7 +26,7 @@ static int main_focus = 0;   // the hub's row while the folder is open: swipe do
 #define APPS (in_dev ? DEV_APPS : MAIN_APPS)
 #define APP_COUNT (in_dev ? DEV_COUNT : MAIN_COUNT)
 static int focus = 0;  // the centre row's app
-static bool pressed_row = false;  // the centre row is shrunk under the finger
+static lv_obj_t *pressed_obj = nullptr;  // the centre row, or the grid icon, shrunk under the finger
 
 static const int SLOTS = 5;  // rows on screen: the centre one and two on each side
 static lv_obj_t *page, *link_label, *via_label, *folder_label, *hub_rim;
@@ -537,13 +537,18 @@ static void on_pressed(lv_event_t *)
   pressed = true;
   gestured = false;
   buddy_input();
-  // The hub's centre row gives under the finger (the row a tap opens).
-  if (!current && !booting && !settings.hub_grid && !cc_is_open()) press_scale(rows[SLOTS / 2], pressed_row = true);
+  // What a tap would open gives under the finger: the centre row, or in the grid the icon under it (the focused one
+  // when the finger lands between icons — tap() opens the same).
+  if (!current && !booting && !cc_is_open()) {
+    int hit = settings.hub_grid ? grid_hit(press_at.x - 180, press_at.y - 180) : -1;
+    pressed_obj = settings.hub_grid ? grid_icon(hit >= 0 ? hit : focus) : rows[SLOTS / 2];
+    press_scale(pressed_obj, true);
+  }
 }
 static void on_released(lv_event_t *)
 {
   pressed = false;
-  if (pressed_row) press_scale(rows[SLOTS / 2], pressed_row = false);
+  if (pressed_obj) press_scale(pressed_obj, false), pressed_obj = nullptr;
 }
 
 static void fade_row(void *row, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)row, v, 0); }
