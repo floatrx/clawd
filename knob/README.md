@@ -7,9 +7,9 @@ fallbacks.
 | Folder / file | What |
 |---|---|
 | `deck/` | the firmware (below) |
-| `deck/build.sh` | build, and `build.sh upload [port]` to flash (takes the relay agent down and back up) |
+| `deck/build.sh` | build, and `build.sh upload [port]` to flash (pauses the relay and resumes it after) |
 | `knob-bridge-relay.py` | the relay: bridge ⇄ knob lines, over USB (pyserial) and over stdin/stdout for the app |
-| `mac/` | `KnobRelay.app` (Swift, CoreBluetooth) + `install.sh` → LaunchAgent `com.floatrx.knob-relay` |
+| `mac/` | `KnobRelay.swift` (CoreBluetooth); the Clawd hub (`mac/Clawd`) runs it — `install.sh` is the standalone LaunchAgent `com.floatrx.knob-relay` |
 | `hello/` | the first test firmware (ring + crown + haptics) |
 | `ble-spike/` | Phase 1 spike: python cannot own Bluetooth on macOS, an app bundle can |
 | `libraries/lv_conf.h` | LVGL 8.4 config (pool in PSRAM; Montserrat 20 / 28 / 48 for symbols) |
@@ -148,7 +148,8 @@ unless Settings → Connection → forget opened pairing (2 min). The app talks 
 4. Plug the USB-C so the Mac sees `USB JTAG/serial debug unit` (`/dev/cu.usbmodem*`) — the other orientation
    reaches the board's second chip. macOS asks "Allow accessory to connect?" the first time.
 5. `knob/deck/build.sh upload`.
-6. `knob/mac/install.sh --pair` the first time; macOS asks to allow Bluetooth for KnobRelay and shows
+6. `mac/Clawd/build.sh --install`, then `Clawd --cmd adopt relay` moves the relay into the hub
+   (`mac/Clawd/README.md`). Without the hub: `knob/mac/install.sh --pair` the first time; macOS asks to allow Bluetooth for KnobRelay and shows
    "Connection Request from: orca-deck-knob" → Connect. Then `knob/mac/install.sh` (no `--pair`) keeps the pin.
    Every rebuild of the app changes its ad-hoc signature, so macOS asks for Bluetooth again.
 

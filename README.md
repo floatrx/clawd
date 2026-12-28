@@ -16,7 +16,8 @@ clawd/
 ├── bridge/       Hammerspoon Lua bridge on the Mac (local 7352: WebSocket + mock; remote API 7353) and the browser mock
 ├── watch/        SwiftUI watchOS app
 ├── probe/        throwaway transport probe for the real watch
-└── knob/         later — ESP32 firmware
+├── knob/         ESP32-S3 firmware, the relay and its tests
+└── mac/Clawd/    the menu-bar hub that runs and watches the Mac-side services (mac/Clawd/README.md)
 ```
 
 ## How it fits together
@@ -145,7 +146,7 @@ watchOS proxies it through the iPhone, p50 67–83 ms), then a **named Cloudflar
 `~/.config/orca-deck/bridge.json`, e.g. `https://apex.<your-domain>`, ~190 ms) that works from any network and over
 mobile data. A network failure moves Apex to the next route; it tries the LAN again every minute (ApexCore
 `Routes`). Settings shows the route; the trail logs `route → …`. The tunnel exposes only `/api/*` (bearer token)
-— see `~/.cloudflared/config.yml` and the LaunchAgent `com.floatrx.apex-tunnel`. The watch does not resolve the
+— see `~/.cloudflared/config.yml`; the Clawd hub runs the tunnel (`mac/Clawd`). The watch does not resolve the
 Mac's `.local` name through the iPhone; instead the bridge advertises its current LAN address in every state
 (`lan`), and the watch remembers it: on a new network the first request goes through the tunnel and the next ones
 through the new LAN address — no reinstall.
@@ -162,10 +163,11 @@ A free Personal Team signs for **7 days**, and a rebuild does not renew it — X
 it expires. `watch/renew-apex-watch-signing.sh` handles that: when the watch's signature has under two days left, it retires the cached
 profile (Xcode then makes a fresh 7-day one), builds and installs without bringing Apex to the front, and retries
 every 30 minutes until the watch is awake. A Telegram message says "renewed", or asks you to raise your wrist when
-under a day is left. Install the schedule once:
+under a day is left. The Clawd hub (`mac/Clawd`) runs it every 30 minutes and turns red when the signature expires;
+without the hub, a LaunchAgent does the same:
 
 ```bash
-watch/renew-agent.sh install   # LaunchAgent com.floatrx.apex-renew, every 30 min; log ~/Library/Logs/apex-renew.log
+watch/renew-agent.sh install   # LaunchAgent com.floatrx.apex-renew (refused while the hub owns it); log ~/Library/Logs/apex-renew.log
 watch/renew-agent.sh status    # and "signed until …"
 ```
 

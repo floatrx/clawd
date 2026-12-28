@@ -26,8 +26,8 @@ tunnel (`cloudflared tunnel --url http://localhost:7353`) points at 7353. The We
 presses keys, so it must never leave localhost.
 
 
-**Remote access (2026-10-23).** A named Cloudflare tunnel (`cloudflared tunnel run apex`, LaunchAgent
-`com.floatrx.apex-tunnel`) publishes the remote API as `https://<tunnelURL>` — ingress `^/api/` →
+**Remote access (2026-10-23).** A named Cloudflare tunnel (`cloudflared tunnel run apex`, run by the Clawd hub
+since 2026-12-28; before that the LaunchAgent `com.floatrx.apex-tunnel`) publishes the remote API as `https://<tunnelURL>` — ingress `^/api/` →
 `http://localhost:7353`, everything else 404. It is the same API with the same bearer token: the watch keeps it as
 its last route and falls back to it when the LAN routes fail (watch/ApexCore `Routes`).
 
