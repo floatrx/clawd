@@ -1,13 +1,24 @@
 import SwiftUI
 
 /// The dashboard window: the knob and the services on the left, the selected one's details on the right.
-/// Phase 6 adds the log tail to a service's details.
+/// Each detail has two tabs: its state and its log (phase 6).
 struct DashboardView: View {
     static let windowID = "dashboard"
     static let knobID = "knob"
 
+    enum Tab: String, CaseIterable, Identifiable {
+        case state = "Стан", log = "Лог"
+        var id: Self { self }
+    }
+
     var monitor = Monitor.shared
-    @State private var selection: String? = DashboardView.knobID
+    @State private var selection: String?
+    @State private var tab: Tab
+
+    init(selection: String = DashboardView.knobID, tab: Tab = .state) {
+        _selection = State(initialValue: selection)
+        _tab = State(initialValue: tab)
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -32,16 +43,41 @@ struct DashboardView: View {
             }
             .navigationSplitViewColumnWidth(min: 250, ideal: 270)
         } detail: {
-            if selection == DashboardView.knobID {
-                KnobCard(knob: monitor.knob)
-            } else if let service = Catalogue.services.first(where: { $0.id == selection }) {
-                ServiceDetail(service: service, health: monitor.health(of: service))
-            } else {
-                Text("Вибери сервіс").foregroundStyle(.secondary)
-            }
+            detail
+                .toolbar {
+                    if logURL != nil {
+                        Picker("Вкладка", selection: $tab) {
+                            ForEach(Tab.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 140)
+                    }
+                }
         }
         .frame(minWidth: 680, minHeight: 420)
     }
+
+    private var relayLog: URL? { Catalogue.services.first { $0.id == "relay" }?.log }
+
+    /// The knob's log is the relay log's own knob lines.
+    private var logURL: URL? {
+        selection == DashboardView.knobID ? relayLog : Catalogue.services.first { $0.id == selection }?.log
+    }
+
+    @ViewBuilder private var detail: some View {
+        if tab == .log, let url = logURL {
+            LogPanel(url: url, only: selection == DashboardView.knobID ? "knob (" : nil)
+                .navigationTitle(selection == DashboardView.knobID ? "Шайба · лог" : "\(name) · лог")
+        } else if selection == DashboardView.knobID {
+            KnobCard(knob: monitor.knob)
+        } else if let service = Catalogue.services.first(where: { $0.id == selection }) {
+            ServiceDetail(service: service, health: monitor.health(of: service))
+        } else {
+            Text("Вибери сервіс").foregroundStyle(.secondary)
+        }
+    }
+
+    private var name: String { Catalogue.services.first { $0.id == selection }?.name ?? "" }
 }
 
 private struct ServiceDetail: View {

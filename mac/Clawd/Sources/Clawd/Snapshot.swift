@@ -24,13 +24,16 @@ enum Snapshot {
                    to: dir.appendingPathComponent("menu-\(suffix).png"))
             render(DashboardView(), size: NSSize(width: 760, height: 520), appearance: appearance,
                    to: dir.appendingPathComponent("dashboard-\(suffix).png"))
+            render(DashboardView(selection: "relay", tab: .log), size: NSSize(width: 900, height: 520), appearance: appearance,
+                   to: dir.appendingPathComponent("log-\(suffix).png"), settle: 2.5)
             render(PuckStates(), size: NSSize(width: 300, height: 44), appearance: appearance,
                    to: dir.appendingPathComponent("puck-\(suffix).png"))
         }
         exit(0)
     }
 
-    private static func render<V: View>(_ view: V, size: NSSize, appearance: NSAppearance.Name, to url: URL) {
+    private static func render<V: View>(_ view: V, size: NSSize, appearance: NSAppearance.Name, to url: URL,
+                                        settle: TimeInterval = 0.3) {
         // Height 0 = as tall as the content (the menu); the window background stands in for the menu's material.
         let framed = view.frame(width: size.width, height: size.height > 0 ? size.height : nil)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -43,7 +46,7 @@ enum Snapshot {
         window.backgroundColor = .windowBackgroundColor
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        RunLoop.main.run(until: Date().addingTimeInterval(settle))  // a log tail reads its file asynchronously
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
