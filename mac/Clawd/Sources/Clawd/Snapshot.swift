@@ -1,0 +1,42 @@
+import AppKit
+import SwiftUI
+
+/// `Clawd --snapshot <dir>`: renders the menu and the dashboard into PNGs off screen and exits. Visual checks without
+/// clicking the menu bar or opening a window over the user's work (the CLAUDE.md rule: verify layouts on a real shot).
+@MainActor
+enum Snapshot {
+    static func runIfAsked() {
+        let args = CommandLine.arguments
+        guard let flag = args.firstIndex(of: "--snapshot"), args.indices.contains(flag + 1) else { return }
+        let dir = URL(fileURLWithPath: args[flag + 1], isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let suffix = appearance == .aqua ? "light" : "dark"
+            render(MenuView(), size: NSSize(width: 320, height: 0), appearance: appearance,
+                   to: dir.appendingPathComponent("menu-\(suffix).png"))
+            render(DashboardView(), size: NSSize(width: 720, height: 460), appearance: appearance,
+                   to: dir.appendingPathComponent("dashboard-\(suffix).png"))
+        }
+        exit(0)
+    }
+
+    private static func render<V: View>(_ view: V, size: NSSize, appearance: NSAppearance.Name, to url: URL) {
+        // Height 0 = as tall as the content (the menu); the window background stands in for the menu's material.
+        let framed = view.frame(width: size.width, height: size.height > 0 ? size.height : nil)
+            .background(Color(nsColor: .windowBackgroundColor))
+        let host = NSHostingView(rootView: framed)
+        let height = size.height > 0 ? size.height : host.fittingSize.height
+        host.frame = NSRect(x: 0, y: 0, width: size.width, height: height)
+        // An off-screen window gives AppKit-backed controls (List, Form, buttons) a real backing to draw into.
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: appearance)
+        window.backgroundColor = .windowBackgroundColor
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        print("snapshot \(url.path)")
+    }
+}

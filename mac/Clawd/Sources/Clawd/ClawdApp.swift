@@ -1,0 +1,33 @@
+import AppKit
+import SwiftUI
+
+// Clawd hub: a menu-bar icon (the puck), a quick menu and a dashboard window. LSUIElement keeps it out of the Dock.
+// The plan, phases and acceptance criteria: .work/plans/clawd-hub.md.
+@main
+struct ClawdApp: App {
+    init() {
+        Snapshot.runIfAsked()
+    }
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuView()
+        } label: {
+            Image(systemName: "hockey.puck.fill")
+                .accessibilityLabel("Clawd")
+        }
+        .menuBarExtraStyle(.window)
+
+        Window("Clawd", id: DashboardView.windowID) {
+            DashboardView()
+        }
+        .defaultSize(width: 720, height: 460)
+        .windowResizability(.contentMinSize)
+    }
+}
+
+/// An LSUIElement app does not come to the front on its own: a window opened from the menu would sit behind others.
+@MainActor
+func bringToFront() {
+    NSApp.activate()
+}
