@@ -33,7 +33,8 @@ final class RouteFlags: Sendable {
 enum SwiftRoutes {
     static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day", "/api/mac", "/api/prs",
                                      "/api/cmd", "/api/agent", "/api/meetings", "/api/wifi", "/api/enrol",
-                                     "/api/feeds"]
+                                     "/api/feeds", "/api/voice", "/api/firmware",
+                                     "/ws", "/"]  // "/ws" and "/" (the mock page) are answered in BridgeServer
     /// Served on 7352 only and with the bearer token only (no device signature): Wi-Fi passwords and device keys never
     /// travel over the LAN or the tunnel (Lua routes them in onLocalRequest, not onApi).
     static let localOnly: Set<String> = ["/api/wifi", "/api/enrol"]
@@ -119,6 +120,18 @@ enum SwiftRoutes {
             }
             if let ack = await CommandCenter.shared.run(message, via: "http \(peer)") { return json(200, ack) }
             return await LuaCommand.forward(headers: headers, body: body)  // not ported yet: Lua runs it
+        case ("POST", "/api/voice"):
+            let (id, problem) = await VoiceCenter.shared.start(body)
+            guard let id else { return json(400, ["error": .string(problem ?? "bad recording")]) }
+            return json(202, ["id": .string(id)])
+        case ("GET", "/api/voice"):
+            let (status, answer) = await VoiceCenter.shared.fetch(query["id"])
+            return json(status, answer)
+        case ("GET", "/api/firmware"):  // the staged OTA image (build.sh ota); its md5 came over BLE, so it is not signed
+            let file = config.appendingPathComponent("firmware/deck.bin")
+            guard let bytes = try? Data(contentsOf: file) else { return json(404, ["error": "no firmware staged"]) }
+            trail("firmware \(bytes.count) bytes to \(peer) [swift]")
+            return Reply(status: 200, body: bytes, headers: ["Content-Type": "application/octet-stream", "Cache-Control": "no-store"])
         case ("GET", "/api/feeds"):
             return json(200, await FeedsCenter.shared.status())
         case ("GET", "/api/meetings"):

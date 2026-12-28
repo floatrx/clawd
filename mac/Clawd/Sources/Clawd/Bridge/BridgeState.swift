@@ -56,12 +56,45 @@ actor BridgeState {
             buckets = seen
             worktrees = fresh
             let now = Int(Date().timeIntervalSince1970 * 1000)
-            for event in newEvents { events.add(event, at: now) }
+            var stamped: [Event] = []
+            for event in newEvents { stamped.append(events.add(event, at: now)) }
             refreshLanURLs()
+            await push(stamped)
             lastPoll = Date()
             lastError = nil
         } catch {
             lastError = "\(error)"
+        }
+    }
+
+    private var lastPayload: String?
+
+    /// The WebSocket's state message (Lua's `payload`): {type: "state", v, seq, worktrees, lan?}.
+    private func payload() -> String {
+        struct Payload: Encodable { let type = "state"; let v: Int; let seq: Int; let worktrees: [Worktree]; let lan: [String]? }
+        let data = (try? JSONEncoder().encode(Payload(v: Core.PROTOCOL, seq: events.seq, worktrees: worktrees,
+                                                       lan: lanURLs.isEmpty ? nil : lanURLs))) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// hello {since}: no since → the current payload; with since → the state with the events after it.
+    func stateMessage(since: JSON?) -> String {
+        guard let since, since != .null else { return lastPayload ?? payload() }
+        struct State: Encodable { let type = "state"; let v: Int; let seq: Int; let worktrees: [Worktree]; let events: [Event]; let lan: [String]? }
+        let data = (try? JSONEncoder().encode(State(v: Core.PROTOCOL, seq: events.seq, worktrees: worktrees, events: events.after(since),
+                                                     lan: lanURLs.isEmpty ? nil : lanURLs))) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Each new event, then the state when it changed, to the WebSocket clients.
+    private func push(_ newEvents: [Event]) async {
+        for event in newEvents {
+            if let data = try? JSONEncoder().encode(event) { await WebSocketHub.shared.broadcast(String(decoding: data, as: UTF8.self)) }
+        }
+        let current = payload()
+        if current != lastPayload {
+            lastPayload = current
+            await WebSocketHub.shared.broadcast(current)
         }
     }
 

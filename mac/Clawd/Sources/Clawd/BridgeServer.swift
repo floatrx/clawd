@@ -71,6 +71,9 @@ final class BridgeFront {
                 // The state message is ~30 KB; the 16 KB default frame limit closed the pipe silently on the first one.
                 server: .http1WebSocketUpgrade(configuration: .init(maxFrameSize: WebSocketPipe.maxMessage)) { request, _, logger in
                     guard request.path == "/ws" || request.path?.hasPrefix("/ws?") == true else { return .dontUpgrade }
+                    if RouteFlags.shared.isSwift("/ws") {  // step 8.8: the hub's own WebSocket
+                        return .upgrade([:]) { inbound, outbound, _ in try await WebSocketHub.serve(inbound, outbound) }
+                    }
                     return .upgrade([:]) { inbound, outbound, _ in
                         try await WebSocketPipe.relay(inbound, outbound, upstream: "ws://127.0.0.1:\(Self.luaLocalPort)\(request.path ?? "/ws")",
                                                       logger: logger)
@@ -154,6 +157,14 @@ struct LuaProxy: HTTPResponder {
     func respond(to request: Request, context: PeerContext) async throws -> Response {
         let body = try await request.body.collect(upTo: Self.maxBody)
         let path = request.uri.path
+        // The mock page: local port only and without a token, as Lua's onLocalRequest served it.
+        if port == BridgeFront.luaLocalPort, request.method == .get, path == "/" || path == "/index.html", RouteFlags.shared.isSwift("/") {
+            guard let page = try? Data(contentsOf: MockPage.file) else {
+                return Response(status: .internalServerError, body: .init(byteBuffer: ByteBuffer(string: "index.html missing")))
+            }
+            return Response(status: .ok, headers: [.contentType: "text/html; charset=utf-8", .cacheControl: "no-store"],
+                            body: .init(byteBuffer: ByteBuffer(bytes: page)))
+        }
         if RouteFlags.shared.isSwift(path) {  // ported to Swift (step 4 on): answered here, never seen by Lua
             var headers: [String: String] = [:]
             for field in request.headers { headers[field.name.rawName] = field.value }
