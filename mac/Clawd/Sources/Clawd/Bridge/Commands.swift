@@ -33,11 +33,17 @@ actor CommandCenter {
     /// Runs one command and returns the ack JSON, or nil when Lua should take it (the caller forwards the request).
     func run(_ message: JSON, via: String) async -> JSON? {
         let cmd = message["cmd"]?.string
-        guard let cmd, Self.swiftCommands.contains(cmd) else { return nil }
+        let luaUp = Shell.portOpen(UInt16(BridgeFront.luaLocalPort))
+        guard let cmd, Self.swiftCommands.contains(cmd) else {
+            // Lua's run(): the refusal first, then "unknown command". The Lua bridge, while loaded, still takes it.
+            if luaUp { return nil }
+            return Self.ack(cmd ?? "nil", Core.commandRefusal(cmd ?? "nil", via) ?? "unknown command")
+        }
         let needsKeys = Self.keyCommands.contains(cmd) || (cmd == "mac" && Input.mediaKeys[message["action"]?.string ?? ""] != nil)
         if needsKeys && !Input.trusted {
-            Input.askForTrust()  // macOS lists Clawd under Accessibility; until it is on, Lua presses the keys
-            return nil
+            Input.askForTrust()  // macOS lists Clawd under Accessibility; until it is on, a loaded Lua bridge presses the keys
+            if luaUp { return nil }
+            return Self.ack(cmd, "Clawd needs Accessibility to press keys (System Settings → Privacy → Accessibility)")
         }
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.localizedName ?? "?" }
         SwiftRoutes.trail("cmd \(cmd) via \(via) · front=\(front) [swift]")
@@ -395,7 +401,8 @@ enum LuaCommand {
             let data = try await answer.body.collect(upTo: 1 << 20)
             return SwiftRoutes.Reply(status: Int(answer.status.code), body: Data(buffer: data))
         } catch {
-            return SwiftRoutes.json(502, ["error": "bridge unavailable"])
+            // The Lua bridge is off (step 9): only a key command lands here, and only while Clawd lacks Accessibility.
+            return SwiftRoutes.json(502, ["error": "Clawd needs Accessibility to press keys (System Settings → Privacy → Accessibility)"])
         }
     }
 }

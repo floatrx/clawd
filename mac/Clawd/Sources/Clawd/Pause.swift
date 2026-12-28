@@ -152,6 +152,11 @@ final class Pauses {
             }
         case ("front", "on"): await BridgeFront.shared.turnOn()
         case ("front", "off"): await BridgeFront.shared.turnOff()
+        case ("poller", "hub"), ("poller", "lua"):
+            // Who polls for ntfy and the day file: the Lua bridge reads the key on its next poll, the hub on its own.
+            let ok = BridgeFront.setConfig("hubPolls", command.target == "hub")
+            FileHandle.standardError.write("poller → \(command.target)\(ok ? "" : " failed: cannot write bridge.json")\n".data(using: .utf8)!)
+        case ("test-event", _): await BridgeState.shared.testEvent(command.target)
         case ("adopt", _), ("release", _):
             guard let service else { break }
             do {
@@ -194,8 +199,10 @@ enum Control {
             Supervisor.shared.stop(service.id, wait: true)
         } else if let label = service.label {
             _ = await Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"], timeout: 15)
+        } else if service.id == "bridge", BridgeFront.shared.ownsBridge {
+            await BridgeFront.shared.pauseServing()
         } else if service.id == "bridge" {
-            _ = await hammerspoon("pcall(function() orcaDeck.stop() end); deckBridge.stop(); return 'stopped'")
+            _ = await hammerspoon("pcall(function() orcaDeck.stop() end); if deckBridge then deckBridge.stop() end; return 'stopped'")
         }
     }
 
@@ -206,6 +213,8 @@ enum Control {
             let plist = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/LaunchAgents/\(label).plist").path
             _ = await Shell.run("/bin/launchctl", ["bootstrap", "gui/\(uid)", plist], timeout: 15)
+        } else if service.id == "bridge", BridgeFront.shared.ownsBridge {
+            await BridgeFront.shared.resumeServing()
         } else if service.id == "bridge" {
             _ = await hammerspoon("return dofile('\(bridgeFile)')")
         }
@@ -216,9 +225,12 @@ enum Control {
             Supervisor.shared.restart(service.id)
         } else if let label = service.label {
             _ = await Shell.run("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"], timeout: 15)
+        } else if service.id == "bridge", BridgeFront.shared.ownsBridge {
+            await BridgeFront.shared.pauseServing()
+            await BridgeFront.shared.resumeServing()
         } else if service.id == "bridge" {
             // The safe reload (CLAUDE.md § Bridge): the spike bridge first, or bridge.lua refuses to load.
-            _ = await hammerspoon("pcall(function() orcaDeck.stop() end); deckBridge.stop(); return dofile('\(bridgeFile)')")
+            _ = await hammerspoon("pcall(function() orcaDeck.stop() end); if deckBridge then deckBridge.stop() end; return dofile('\(bridgeFile)')")
         }
     }
 
@@ -234,7 +246,7 @@ enum Control {
             // renew is a timer job: loaded is what matters (it is "running" only for its few seconds).
             return service.id == "renew" ? job.loaded : (job.loaded && job.running)
         }
-        if service.id == "bridge" { return Shell.portOpen(7352) }
+        if service.id == "bridge" { return BridgeFront.shared.ownsBridge ? BridgeFront.shared.isServing : Shell.portOpen(7352) }
         return false
     }
 

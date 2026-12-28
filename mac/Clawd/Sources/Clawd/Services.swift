@@ -4,6 +4,8 @@ import Foundation
 enum ServiceKind: String {
     case launchAgent = "LaunchAgent"
     case hammerspoon = "Hammerspoon"
+    /// Served by the hub itself (the bridge since step 9 of clawd-hub-bridge.md).
+    case hub = "хаб Clawd"
     case onDemand = "на вимогу"
 }
 
@@ -28,7 +30,7 @@ enum Catalogue {
         ServiceInfo(id: "relay", name: "Релей", role: "BLE до шайби (KnobRelay + knob-bridge-relay.py)",
                     kind: .launchAgent, label: "com.floatrx.knob-relay", log: userLog("knob-relay.log")),
         ServiceInfo(id: "bridge", name: "Міст", role: "API для шайби й годинника, порти 7352 / 7353",
-                    kind: .hammerspoon, label: nil, log: URL(fileURLWithPath: "/tmp/orca-deck-bridge.log")),
+                    kind: .hub, label: nil, log: URL(fileURLWithPath: "/tmp/orca-deck-bridge.log")),
         ServiceInfo(id: "tunnel", name: "Тунель", role: "cloudflared: віддалений режим і годинник поза домом",
                     kind: .launchAgent, label: "com.floatrx.apex-tunnel", log: userLog("apex-tunnel.log")),
         ServiceInfo(id: "renew", name: "Підпис Apex", role: "щотижневе продовження підпису годинника",

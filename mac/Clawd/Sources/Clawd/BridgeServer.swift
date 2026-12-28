@@ -30,6 +30,24 @@ final class BridgeFront {
     var isOn: Bool { Self.config()["behindHub"] as? Bool == true }
     var isServing: Bool { !servers.isEmpty }
 
+    /// The Lua bridge is retired (step 9): the hub is in front and polls itself, so pause / resume / restart of the
+    /// bridge act on the hub's own servers and poller, not on Hammerspoon.
+    var ownsBridge: Bool { isOn && BridgeState.hubPolls }
+
+    /// Pause (battery, or by hand): the ports close and the Orca poll stops; the knob and the watch go offline.
+    func pauseServing() async {
+        stop()
+        await BridgeState.shared.stop()
+    }
+
+    /// Resume after a pause; also the second half of a restart (waits until the old servers let the ports go).
+    func resumeServing() async {
+        for _ in 0..<40 where Shell.portOpen(UInt16(Self.publicPort)) || Shell.portOpen(UInt16(Self.localPort)) {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        serve()
+    }
+
     /// On hub start: serve if the bridge is already set up behind the hub.
     func startIfConfigured() {
         if isOn { serve() }
@@ -63,6 +81,7 @@ final class BridgeFront {
         )
         servers.append(run(remote, "remote :\(Self.publicPort)"))
         Task { await BridgeState.shared.start() }  // the Swift state, for the routes flagged swift
+        FileHandle.standardError.write("bridge: accessibility \(Input.trusted ? "trusted" : "NOT trusted — key commands refused")\n".data(using: .utf8)!)
         // 7352 is localhost only — it serves the Wi-Fi passwords to the relay — on both loopback addresses, as Lua did
         // ("localhost": the relay asks localhost, which may resolve to ::1 first). Never "::" here.
         for host in ["127.0.0.1", "::1"] {
@@ -89,7 +108,7 @@ final class BridgeFront {
             bonjour = service
         }
         FileHandle.standardError.write(
-            "bridge front: :\(Self.publicPort) → lua :\(Self.luaPort), :\(Self.localPort) (+ /ws) → lua :\(Self.luaLocalPort)\n".data(using: .utf8)!)
+            "bridge front: :\(Self.publicPort) + :\(Self.localPort) (+ /ws) · routes not flagged swift → lua :\(Self.luaPort) / :\(Self.luaLocalPort)\n".data(using: .utf8)!)
     }
 
     private func run(_ app: some ApplicationProtocol & Sendable, _ name: String) -> Task<Void, Never> {
@@ -119,10 +138,13 @@ final class BridgeFront {
     }
 
     /// Sets `behindHub`, keeps every other key, and keeps the file private (it holds the bearer token).
-    private static func write(behindHub: Bool) -> Bool {
+    private static func write(behindHub: Bool) -> Bool { setConfig("behindHub", behindHub) }
+
+    /// Sets one key of bridge.json, keeps every other key, and keeps the file private (mode 600).
+    nonisolated static func setConfig(_ key: String, _ value: Any) -> Bool {
         var json = config()
         guard !json.isEmpty else { return false }
-        json["behindHub"] = behindHub
+        json[key] = value
         guard let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) else {
             return false
         }

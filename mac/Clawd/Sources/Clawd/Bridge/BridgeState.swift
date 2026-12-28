@@ -1,3 +1,4 @@
+import AsyncHTTPClient
 import ClawdCore
 import Darwin
 import Foundation
@@ -5,7 +6,8 @@ import Foundation
 /// The bridge's live state in Swift (.work/plans/clawd-hub-bridge.md step 4): Orca polled every 1.5 s through its
 /// runtime socket (`worktree.ps`, the RPC behind `orca worktree ps`) — no CLI process per poll as the Lua bridge
 /// spawns — worktrees normalised by `Core.worktreesOf`, done / attention events in a 100-event log, the LAN URLs.
-/// While the Lua bridge still polls too, this one sends no ntfy (Lua does) and keeps no day file (Lua writes it).
+/// ntfy and the day file come from here once bridge.json `hubPolls` is true (step 9); the Lua bridge reads the same key
+/// on every poll and stops polling, so exactly one side publishes. `Clawd --cmd poller hub|lua` flips it.
 actor BridgeState {
     static let shared = BridgeState()
     static let pollSeconds = 1.5
@@ -17,6 +19,7 @@ actor BridgeState {
     /// paneKey → Orca's own 200-character cut of the last assistant message (the agent detail's fallback).
     private(set) var rawLast: [String: String] = [:]
     private var buckets: [String: String] = [:]
+    private var activeId: String?
     private let events = Core.newEventLog(Int(Date().timeIntervalSince1970 * 1000), BridgeState.eventCapacity)
     private var lanURLs: [String] = []
     private var lanAt: Date = .distantPast
@@ -54,10 +57,19 @@ actor BridgeState {
             rawLast = last
             let (newEvents, seen) = Core.transitions(buckets, fresh)
             buckets = seen
+            for worktree in fresh where worktree.active && worktree.id != activeId {
+                activeId = worktree.id
+                SwiftRoutes.trail("orca active → \(worktree.name ?? "?") (\(worktree.repo ?? "")) [swift]")
+            }
             worktrees = fresh
             let now = Int(Date().timeIntervalSince1970 * 1000)
             var stamped: [Event] = []
             for event in newEvents { stamped.append(events.add(event, at: now)) }
+            let owns = Self.hubPolls
+            if owns {
+                trackDay(fresh)
+                for event in stamped { announce(event) }
+            }
             refreshLanURLs()
             await push(stamped)
             lastPoll = Date()
@@ -68,6 +80,78 @@ actor BridgeState {
     }
 
     private var lastPayload: String?
+
+    // MARK: ntfy and the day file (Lua's announce / trackDay)
+
+    static let ntfyURL = "https://ntfy.sh/"
+    static let dayDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/orca-deck/day")
+    private var day: Day?
+    private var dayMinute: Int?
+
+    /// bridge.json `hubPolls`: the hub, not the Lua bridge, publishes ntfy and writes the day file.
+    nonisolated static var hubPolls: Bool { BridgeFront.config()["hubPolls"] as? Bool == true }
+
+    /// Trails the event and publishes it to ntfy (only the worktree name and the kind; the topic is never logged).
+    private func announce(_ event: Event) {
+        let raw = Core.agentById(worktrees, event.agentId)?.agent.state ?? "?"
+        SwiftRoutes.trail("event \(event.kind) (orca state \(raw)) · \(event.worktree ?? "?") · seq \(event.seq ?? 0) [swift]")
+        let config = BridgeFront.config()
+        guard config["ntfy"] as? Bool != false, let topic = config["ntfyTopic"] as? String, !topic.isEmpty else { return }
+        let repo = worktrees.first { $0.id == event.worktreeId }?.repo
+        guard let body = try? JSONEncoder().encode(Core.ntfyMessage(event, repo, topic)) else { return }
+        Task.detached {
+            var request = HTTPClientRequest(url: Self.ntfyURL)
+            request.method = .POST
+            request.headers.add(name: "Content-Type", value: "application/json")
+            request.body = .bytes(body)
+            do {
+                let answer = try await HTTPClient.shared.execute(request, timeout: .seconds(15))
+                let text = String(buffer: try await answer.body.collect(upTo: 4096))
+                if answer.status.code != 200 { SwiftRoutes.trail("ntfy failed: \(answer.status.code) \(text.prefix(120)) [swift]") }
+            } catch {
+                SwiftRoutes.trail("ntfy failed: \(String(describing: error).prefix(120)) [swift]")
+            }
+        }
+    }
+
+    /// The local date and the minute of the day.
+    nonisolated static func today(_ now: Date = Date()) -> (date: String, minute: Int) {
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        let date = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        return (date, (parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+    }
+
+    /// Once a minute: this minute's state into the day, saved to day/<date>.json (the file Lua kept, read on a new
+    /// day or the first minute, so the switch from Lua keeps the day).
+    private func trackDay(_ worktrees: [Worktree]) {
+        let (date, minute) = Self.today()
+        if dayMinute == minute, day?.date == date { return }
+        if day?.date != date {
+            try? FileManager.default.createDirectory(at: Self.dayDir, withIntermediateDirectories: true)
+            let file = Self.dayDir.appendingPathComponent("\(date).json")
+            var loaded = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Day.self, from: $0) } ?? Day(date: date)
+            if loaded.date == nil { loaded.date = date }
+            day = loaded
+        }
+        dayMinute = minute
+        guard var current = day else { return }
+        Core.dayUpdate(&current, worktrees, minute)
+        day = current
+        if let data = try? JSONEncoder().encode(current) {
+            try? data.write(to: Self.dayDir.appendingPathComponent("\(date).json"), options: .atomic)
+        }
+    }
+
+    /// `Clawd --cmd test-event attention|done`: a synthetic event for the active worktree, to check ntfy and the
+    /// clients' haptics (Lua's deckBridge.testEvent).
+    func testEvent(_ kind: String) async {
+        let kind = kind == "done" ? "done" : "attention"
+        let target = worktrees.first { $0.active } ?? worktrees.first
+        let event = events.add(Event(kind: kind, worktreeId: target?.id ?? "test", worktree: target?.name ?? "test", agentId: "test"),
+                               at: Int(Date().timeIntervalSince1970 * 1000))
+        announce(event)
+        if let data = try? JSONEncoder().encode(event) { await WebSocketHub.shared.broadcast(String(decoding: data, as: UTF8.self)) }
+    }
 
     /// The WebSocket's state message (Lua's `payload`): {type: "state", v, seq, worktrees, lan?}.
     private func payload() -> String {

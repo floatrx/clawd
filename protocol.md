@@ -1,13 +1,13 @@
 # orca-deck protocol — v1
 
-The contract between the bridge (`bridge/`, Hammerspoon on the Mac) and every client: the watch app,
+The contract between the bridge (the Clawd hub, `mac/Clawd`; first written in Lua, `bridge/`) and every client: the watch app,
 the browser mock, the future ESP32 knob. **This file is the single source of truth.** When the bridge
 and this file disagree, one of them is a bug.
 
 Every message carries `v: 1`. A client that sees a higher `v` should show "update the app" instead of
 guessing.
 
-**Absent means null.** The bridge is Lua, and Lua drops `nil` keys: a field written `X | null` below
+**Absent means null.** The bridge began as Lua, and Lua drops `nil` keys: a field written `X | null` below
 may be missing from the JSON. Decode every such field as optional. Empty lists are always `[]`.
 
 ## Transports
@@ -174,7 +174,7 @@ Every `/api/*` request needs `Authorization: Bearer <token>`. Without it, or wit
 | `GET /api/prompts` | `{v, groups: [{name, prompts: [text]}]}` — the knob's Prompt Palette: `~/.config/orca-deck/prompts.json` (same shape as `groups`, read on every call), trimmed to 6 groups × 12 prompts × 200 characters; the defaults in `core.lua` when the file is missing or unusable |
 | `GET /api/prs` | `{v, at, loaded, error?, prs: [{key, repo, number, title, checks, mine, draft, review, rerun}]}` — PR Radar: the user's open PRs and their review requests from one `gh api graphql` (gh's own login), refreshed every 60 s while read; `key` "owner/repo#12", `checks` `ok`\|`fail`\|`run`\|`none` (no checks), `review` `approved`\|`changes`\|"", `rerun`: a failed workflow run to re-run; review requests first, failing before running before green; at most 10 |
 | `GET /api/wifi` — **port 7352 (localhost) only** | `{v, networks: [{ssid, pass}], lan: [url]}` — the knob's Wi-Fi networks from `~/.config/orca-deck/wifi.json` (mode 600; at most 8; an SSID of 1–32 bytes, a password of 8–63 or none) and the bridge's LAN URLs. It carries passwords, so 7353 (LAN, tunnel) answers 404; the relay brings it to the knob over BLE |
-| `POST /api/cmd {cmd:"wifi_add"}` | `Ack` with `note:"asking on the Mac"` — the knob's Settings → "Add the Mac's Wi-Fi": two Hammerspoon dialogs on the Mac ask the network (prefilled when macOS lets Hammerspoon read it: Location Services) and its password (a secure field), then `wifi.json` gets it first. Neither reaches the trail. Refused on the WebSocket |
+| `POST /api/cmd {cmd:"wifi_add"}` | `Ack` with `note:"asking on the Mac"` — the knob's Settings → "Add the Mac's Wi-Fi": `Clawd Wi-Fi.app` reads the Mac's current network (CoreWLAN, Location grant) and its password from the System keychain (an admin prompt); without the app, dialogs on the Mac ask for both. Then `wifi.json` gets it first. Neither reaches the trail. Refused on the WebSocket |
 | `POST /api/cmd {cmd:"pr", action, n}` | `Ack` — `n` a `key` from `GET /api/prs` (the bridge never takes a URL): `open` opens the PR in the default browser, `rerun` runs `gh run rerun <id> --failed` for each failed workflow run of its head commit. Refused on the WebSocket |
 | `POST /api/cmd {cmd:"jog", mode, value \| reset}` | `Ack` — the knob's Jog Wheel on the front app: `mode` is `scroll` (3 lines a step), `undo` (+ redo ⇧⌘Z, − undo ⌘Z), `tab` (⌃Tab / ⌃⇧Tab), `zoom` (⌘= / ⌘−; `reset` = ⌘0), `frame` (→ / ←); `value` a whole step −20…20. Refused on the WebSocket |
 | `GET /api/day` | `{date, now, waited, worked, rows: [{name, branch, spans: [[from, to, "w"\|"a"]]}]}` — today's Agent Day Timeline: minutes of the local day while a worktree's lead agent worked (`w`) or needed you (`a`); the 6 busiest rows; `waited` / `worked` are the unions over all worktrees, in minutes |
@@ -183,9 +183,8 @@ Every `/api/*` request needs `Authorization: Bearer <token>`. Without it, or wit
 | `POST /api/log` body `{text}` | `{v:1, ok:true}` — appends `text` (≤ 4000 bytes) to the bridge trail. A diagnostic aid for clients without a console, such as the transport probe |
 | anything else under `/api/` | `404 {"error":"not found"}` |
 
-**The request returns at once — there is no long-poll.** Hammerspoon's `hs.httpserver` callback must
-return its response synchronously, so holding a request open would freeze the bridge. Clients poll
-about once a second.
+**The request returns at once — there is no long-poll.** The first bridge was Lua, whose `hs.httpserver`
+callback had to return synchronously; the Swift bridge keeps that contract. Clients poll about once a second.
 
 Client loop:
 

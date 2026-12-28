@@ -115,13 +115,21 @@ enum Probes {
         let behindHub = await MainActor.run { BridgeFront.shared.isOn }
         var facts: [(String, String)] = [("7352 (localhost)", local ? "слухає" : "закритий"),
                                          ("7353 (LAN, тунель)", lan ? (behindHub ? "слухає хаб" : "слухає") : "закритий")]
+        // Since step 9 the hub answers every route and (hubPolls) writes ntfy and the day file. The Lua bridge is only the
+        // key presser while Clawd has no Accessibility; without either, the knob's crown and keys do nothing.
+        var keysProblem: String?
         if behindHub {
-            let inner = Shell.portOpen(UInt16(BridgeFront.luaPort))
-            facts.append(("17353 (Lua за хабом)", inner ? "слухає" : "закритий"))
-            if !inner { return Health(level: .failed, summary: "Lua-міст за хабом не слухає 17353", facts: facts) }
+            let lua = Shell.portOpen(UInt16(BridgeFront.luaLocalPort))
+            let trusted = Input.trusted
+            let hubPolls = BridgeState.hubPolls
+            facts.append(("Поллер (ntfy, файл дня)", hubPolls ? "хаб" : "Lua"))
+            facts.append(("Accessibility для Clawd", trusted ? "є" : "немає"))
+            facts.append(("Lua-міст (17352)", lua ? "слухає" : "вимкнений"))
+            if !hubPolls && !lua { return Health(level: .failed, summary: "поллер на Lua, а Lua-міст не слухає", facts: facts) }
+            if !trusted && !lua { keysProblem = "клавіші шайби не працюють: дай Clawd Accessibility" }
         }
         guard local else {
-            return Health(level: .failed, summary: "не відповідає · перезавантаж міст у Hammerspoon", facts: facts)
+            return Health(level: .failed, summary: "не відповідає · перезапусти міст у дашборді", facts: facts)
         }
         let started = Date()
         guard let state = await bridgeState() else {
@@ -129,6 +137,7 @@ enum Probes {
         }
         facts.append(("/api/state", "\(Int(Date().timeIntervalSince(started) * 1000)) мс · \(state) сесій"))
         if !lan { return Health(level: .warning, summary: "працює, але 7353 закритий: годинник і тунель без мосту", facts: facts) }
+        if let keysProblem { return Health(level: .warning, summary: keysProblem, facts: facts) }
         return Health(level: .ok, summary: "працює · \(state) сесій", facts: facts)
     }
 

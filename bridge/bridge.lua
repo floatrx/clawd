@@ -245,7 +245,20 @@ local function trackDay(worktrees)
   end
 end
 
+--- bridge.json `hubPolls` (Clawd hub step 9): the hub polls Orca, publishes ntfy and writes the day file, so this
+--- bridge does not. Read on every poll, so `Clawd --cmd poller hub|lua` takes effect without a reload.
+local function hubPolls()
+  local config = loadConfig()
+  return type(config) == "table" and config.hubPolls == true
+end
+
 local function poll()
+  if hubPolls() then
+    if not deckBridge.idleLogged then trail("poller idle: the Clawd hub polls (bridge.json hubPolls)") end
+    deckBridge.idleLogged = true
+    return
+  end
+  deckBridge.idleLogged = false
   if deckBridge.polling then
     deckBridge.again = true
     return

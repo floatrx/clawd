@@ -17,12 +17,33 @@ everything works; a dashboard shows each service, the knob itself and every log.
 | Relay — `Contents/Helpers/KnobRelay` → `knob/knob-bridge-relay.py` | the hub's child | running, and the knob's lines are fresh |
 | Tunnel — `cloudflared tunnel run …` | the hub's child | running, and its last connection event is a registration |
 | Apex renewal — `watch/renew-apex-watch-signing.sh` | the hub's timer, every 30 min | the watch's signature has not expired |
-| Bridge — `bridge/bridge.lua` | Hammerspoon | ports 7352 and 7353 listen, `/api/state` answers |
+| Bridge — 7352 / 7353 (see § Bridge) | the hub itself | both ports listen, `/api/state` answers; warns when Clawd lacks Accessibility |
 | Calendar and Wi-Fi helpers | apps opened by the bridge | their bundles are built |
 
 The hub itself runs from the LaunchAgent `com.floatrx.clawd-hub` with `KeepAlive`: a crash brings it back, and
 «Вийти» in its menu does not. Its children stop with it. When it was killed hard, the next start stops the
 children it left behind, by their exact PIDs.
+
+## Bridge
+
+Since 2026-12-29 the hub is the bridge. It listens on 7353 (the LAN and the
+tunnel, `/api/*` only, bearer token or device HMAC) and on 7352 (127.0.0.1 and ::1 only: the API, the WebSocket `/ws`,
+the mock page, `/api/wifi`, `/api/enrol`). It polls Orca's `worktree.ps` every 1.5 s over Orca's runtime socket,
+keeps the event log, publishes each `done` / `attention` to ntfy and writes the day file
+(`~/.config/orca-deck/day/<date>.json`). Commands call Orca's RPCs; next / previous worktree, the composer's → and
+Return, scrolling and media keys are key presses and need Clawd under Privacy → Accessibility.
+
+`~/.config/orca-deck/hub-routes.json` says, per route, whether Swift answers it or the Lua bridge behind the hub
+(17352 / 17353) does: all are `swift`. `bridge.json` `hubPolls: true` makes the hub the poller; the Lua bridge reads
+the same key and stays idle. Pausing the bridge closes both ports and stops the poll.
+
+```bash
+Clawd=~/Applications/Clawd.app/Contents/MacOS/Clawd
+$Clawd --cmd test-event attention   # a synthetic event: ntfy, the knob's and the watch's haptics
+$Clawd --cmd route /api/state lua   # one route back to the Lua bridge (it must be loaded)
+$Clawd --cmd poller lua             # Lua polls again: ntfy and the day file
+$Clawd --cmd front off              # the hub lets 7352 / 7353 go; the Lua bridge takes them
+```
 
 ## The knob card
 

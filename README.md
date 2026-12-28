@@ -13,31 +13,32 @@ row, a tap focuses that worktree in Orca, and the Taptic Engine is the beacon �
 ```
 clawd/
 ├── protocol.md   the contract between the bridge and every client — read this first
-├── bridge/       Hammerspoon Lua bridge on the Mac (local 7352: WebSocket + mock; remote API 7353) and the browser mock
+├── bridge/       the original Hammerspoon Lua bridge (retired; kept for rollback and its tests), the browser mock, helpers
 ├── watch/        SwiftUI watchOS app
 ├── probe/        throwaway transport probe for the real watch
 ├── knob/         ESP32-S3 firmware, the relay and its tests
-└── mac/Clawd/    the menu-bar hub that runs and watches the Mac-side services (mac/Clawd/README.md)
+└── mac/Clawd/    the menu-bar hub: the bridge (7352 / 7353) and every Mac-side service (mac/Clawd/README.md)
 ```
 
 ## How it fits together
 
 ```
- Orca (Mac) ──orca worktree ps──▶ bridge (Hammerspoon) ──HTTP /api/*──▶ watch app
-      ▲                             │  │                 ──WebSocket──▶ browser mock, knob
-      └──── key presses ────────────┘  └──ntfy.sh──▶ ntfy iOS app ──▶ watch notification
+ Orca (Mac) ──runtime socket──▶ bridge (Clawd hub) ──HTTP /api/*──▶ watch app
+      ▲                            │  │               ──WebSocket──▶ browser mock, knob
+      └── Orca RPC, key presses ───┘  └──ntfy.sh──▶ ntfy iOS app ──▶ watch notification
 ```
 
-- The **bridge** polls `orca worktree ps --json`, normalises agent states into buckets
-  (`working | done | attention | idle`), and emits `done` / `attention` events.
-- Clients send commands (`go`, `enter`, …); the bridge turns them into Orca's own key presses.
+- The **bridge** (in the Clawd hub, `mac/Clawd`) polls Orca's `worktree.ps` over its runtime socket, normalises agent
+  states into buckets (`working | done | attention | idle`), and emits `done` / `attention` events.
+- Clients send commands (`go`, `say`, `answer`, …); the bridge calls Orca's RPCs, and presses keys only where Orca has
+  no RPC (next / previous worktree, the composer's → and Return, scrolling, media keys).
 - With the wrist down, a watch app can neither poll nor play haptics, so the bridge also publishes each
   event to **ntfy**. The ntfy iOS app mirrors that notification to the watch.
 
 ## Requirements
 
-- macOS with [Hammerspoon](https://www.hammerspoon.org) (it holds the Accessibility permission the key
-  presses need) and its `hs` CLI.
+- macOS with the Clawd hub built and installed (`mac/Clawd/build.sh --install`) and allowed under Privacy →
+  Accessibility (the key presses need it).
 - Orca with its `orca` CLI at `/opt/homebrew/bin/orca`.
 - In Orca → Settings → Keyboard: **Next/Previous worktree remapped to Ctrl+Opt+Cmd+↓/↑** (the chat
   composer keeps the default Cmd+Shift+↓/↑ for text selection).
@@ -48,17 +49,8 @@ clawd/
 
 ## Bridge
 
-```bash
-# load / reload
-hs -c 'dofile("/Users/floatrx/Projects/Floatrx/clawd/bridge/bridge.lua")' </dev/null
-# stop
-hs -c 'deckBridge.stop()' </dev/null
-# the browser mock
-open http://localhost:7352/
-```
-
-On its first load the bridge writes `~/.config/orca-deck/bridge.json` (mode 600) with a random bearer
-token and a random ntfy topic. See `protocol.md` § Config.
+The bridge runs inside the Clawd hub (`mac/Clawd/README.md` § Bridge). It reads `~/.config/orca-deck/bridge.json`
+(mode 600: a random bearer token and a random ntfy topic, see `protocol.md` § Config).
 
 Port 7352 (mock, WebSocket, API) always stays on localhost. Port 7353 serves the token-protected API
 only; it is the only port the watch, the LAN or a tunnel may reach. Never point a tunnel at 7352 — its
@@ -67,36 +59,29 @@ WebSocket has no auth and presses keys.
 ```bash
 TOKEN=$(jq -r .token ~/.config/orca-deck/bridge.json)
 curl -s -H "Authorization: Bearer $TOKEN" http://localhost:7352/api/state | jq
+open http://localhost:7352/      # the browser mock
 ```
 
 A synthetic event checks ntfy and the clients' haptics without waiting for an agent:
 
 ```bash
-hs -c 'return deckBridge.testEvent("attention")' </dev/null   # or "done"
+~/Applications/Clawd.app/Contents/MacOS/Clawd --cmd test-event attention   # or done
 ```
 
 Trail of commands, events (with Orca's raw state) and active-worktree changes: `/tmp/orca-deck-bridge.log`.
 
-Tests for the pure logic (`bridge/core.lua`), run inside Hammerspoon's Lua 5.4 without starting a server:
+### The Lua bridge (retired 2026-12-29)
+
+`bridge/bridge.lua` was the bridge until the hub took over; `~/.hammerspoon/init.lua` no longer loads it. It stays for
+rollback and for its tests of the pure logic (`bridge/core.lua`), which run inside Hammerspoon's Lua 5.4:
 
 ```bash
 bridge/test/run.sh
 ```
 
-### The spike bridge and this bridge — never both at once
-
-This bridge grew from a throwaway spike (`.work/spike/orca-deck/bridge.lua`, local only, port 7351, global
-`orcaDeck`). Both press keys in Orca, so **only one may run**. This bridge refuses to start while the
-spike's server runs. To switch:
-
-```bash
-hs -c 'orcaDeck.stop()' </dev/null      # stop the spike (port 7351)
-hs -c 'dofile("/Users/floatrx/Projects/Floatrx/clawd/bridge/bridge.lua")' </dev/null
-
-hs -c 'deckBridge.stop()' </dev/null    # and back
-```
-
-The spike does not know about this bridge — do not start the spike while this one runs.
+Rollback: load it again (`hs -c 'dofile(".../bridge/bridge.lua")' </dev/null`), then
+`Clawd --cmd poller lua` (Lua polls, publishes ntfy and writes the day file) and `Clawd --cmd front off` (Lua takes
+7352 / 7353 back).
 
 ## Apex — the watch app
 
