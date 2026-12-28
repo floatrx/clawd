@@ -1,5 +1,5 @@
 {
-  "originHash" : "5668625b24a5f995fbc6fa7c5f4306d49f0d2af23af95070e77a07308e7c3405",
+  "originHash" : "46402e6a3eeffb15547c5e32010d81ffbe7c538cb99ff051ed1f9c4f88d9678e",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -11,12 +11,30 @@
       }
     },
     {
+      "identity" : "compress-nio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/adam-fowler/compress-nio.git",
+      "state" : {
+        "revision" : "e238631c31f06274ad75c003c154f0b6ad4910e7",
+        "version" : "1.5.0"
+      }
+    },
+    {
       "identity" : "hummingbird",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hummingbird-project/hummingbird.git",
       "state" : {
         "revision" : "036fe3db752b5b48fa207b36f7834d27275605db",
         "version" : "2.30.0"
+      }
+    },
+    {
+      "identity" : "hummingbird-websocket",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hummingbird-project/hummingbird-websocket.git",
+      "state" : {
+        "revision" : "9cb41ceea1fa081f170a75c5e1255cba01dc140b",
+        "version" : "2.8.2"
       }
     },
     {
@@ -215,6 +233,15 @@
       "state" : {
         "revision" : "97add3185a407c9c2a8b5a09578c49bda2706dba",
         "version" : "1.9.1"
+      }
+    },
+    {
+      "identity" : "swift-websocket",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hummingbird-project/swift-websocket.git",
+      "state" : {
+        "revision" : "3252bb076ead38f733d0cc72940872780964d048",
+        "version" : "1.6.2"
       }
     }
   ],

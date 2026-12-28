@@ -1,41 +1,46 @@
 import AsyncHTTPClient
 import Foundation
 import HTTPTypes
+import Logging
 import Hummingbird
 import NIOCore
 import NIOHTTP1
+import HummingbirdWebSocket
+import WSClient
 
-/// Phase 8.1 (.work/plans/clawd-hub-bridge.md): the hub fronts the bridge's remote port. It listens on 7353 (the LAN
-/// and the tunnel) and proxies every request to the Lua bridge on 127.0.0.1:17353, byte for byte, so device-key
-/// signatures still verify. Port 7352 stays with Lua until the WebSocket is ported. The switch is `behindHub` in
-/// ~/.config/orca-deck/bridge.json — `Clawd --cmd front on|off`.
+/// Phases 8.1 + 8.4a (.work/plans/clawd-hub-bridge.md): the hub fronts both bridge ports. 7353 (the LAN and the tunnel)
+/// proxies to the Lua bridge on 127.0.0.1:17353; 7352 (localhost only: the relay, the mock, /api/wifi) proxies to
+/// 17352, its WebSocket /ws included. Requests go byte for byte, so device-key signatures still verify. The switch is
+/// `behindHub` in ~/.config/orca-deck/bridge.json — `Clawd --cmd front on|off`.
 @MainActor
 final class BridgeFront {
     static let shared = BridgeFront()
     nonisolated static let publicPort = 7353
     nonisolated static let luaPort = 17353
+    nonisolated static let localPort = 7352
+    nonisolated static let luaLocalPort = 17352
 
     private static let configURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/orca-deck/bridge.json")
 
-    private var server: Task<Void, Never>?
+    private var servers: [Task<Void, Never>] = []
     private var bonjour: NetService?
     private(set) var lastError: String?
 
     var isOn: Bool { Self.config()["behindHub"] as? Bool == true }
-    var isServing: Bool { server != nil }
+    var isServing: Bool { !servers.isEmpty }
 
     /// On hub start: serve if the bridge is already set up behind the hub.
     func startIfConfigured() {
         if isOn { serve() }
     }
 
-    /// Puts the hub in front: the Lua bridge moves to 17353 (reloaded), then the hub binds 7353.
+    /// Puts the hub in front: the Lua bridge moves to 17352 / 17353 (reloaded), then the hub binds 7352 / 7353.
     func turnOn() async {
         guard Self.write(behindHub: true) else { lastError = "cannot write bridge.json"; return }
         await Control.restart(Catalogue.services.first { $0.id == "bridge" }!)
-        for _ in 0..<40 where Shell.portOpen(UInt16(Self.publicPort)) {  // Lua lets 7353 go after its reload
-            try? await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<40 where Shell.portOpen(UInt16(Self.publicPort)) || Shell.portOpen(UInt16(Self.localPort)) {
+            try? await Task.sleep(for: .milliseconds(250))  // Lua lets both ports go after its reload
         }
         serve()
     }
@@ -49,33 +54,54 @@ final class BridgeFront {
     }
 
     private func serve() {
-        guard server == nil else { return }
+        guard servers.isEmpty else { return }
         let lan = Self.config()["interface"] as? String == "lan"
         // "::" takes IPv4 too on macOS (v6only is off); the tunnel reaches it as localhost, the watch by the LAN IP.
-        let host = lan ? "::" : "127.0.0.1"
-        let app = Application(
+        let remote = Application(
             responder: LuaProxy(port: Self.luaPort),
-            configuration: .init(address: .hostname(host, port: Self.publicPort), serverName: "clawd-hub")
+            configuration: .init(address: .hostname(lan ? "::" : "127.0.0.1", port: Self.publicPort), serverName: "clawd-hub")
         )
-        server = Task {
-            do {
-                try await app.run()
-            } catch {
-                FileHandle.standardError.write("bridge front stopped: \(error)\n".data(using: .utf8)!)
-                await MainActor.run { BridgeFront.shared.lastError = "\(error)"; BridgeFront.shared.server = nil }
-            }
+        servers.append(run(remote, "remote :\(Self.publicPort)"))
+        // 7352 is localhost only — it serves the Wi-Fi passwords to the relay — on both loopback addresses, as Lua did
+        // ("localhost": the relay asks localhost, which may resolve to ::1 first). Never "::" here.
+        for host in ["127.0.0.1", "::1"] {
+            let local = Application(
+                responder: LuaProxy(port: Self.luaLocalPort),
+                // The state message is ~30 KB; the 16 KB default frame limit closed the pipe silently on the first one.
+                server: .http1WebSocketUpgrade(configuration: .init(maxFrameSize: WebSocketPipe.maxMessage)) { request, _, logger in
+                    guard request.path == "/ws" || request.path?.hasPrefix("/ws?") == true else { return .dontUpgrade }
+                    return .upgrade([:]) { inbound, outbound, _ in
+                        try await WebSocketPipe.relay(inbound, outbound, upstream: "ws://127.0.0.1:\(Self.luaLocalPort)\(request.path ?? "/ws")",
+                                                      logger: logger)
+                    }
+                },
+                configuration: .init(address: .hostname(host, port: Self.localPort), serverName: "clawd-hub")
+            )
+            servers.append(run(local, "local \(host):\(Self.localPort)"))
         }
         if lan {  // the knob finds the bridge by mDNS on any network (knob-wifi-auto § B); the record carries no secret
             let service = NetService(domain: "", type: "_clawd._tcp.", name: "clawd-bridge", port: Int32(Self.publicPort))
             service.publish()
             bonjour = service
         }
-        FileHandle.standardError.write("bridge front: :\(Self.publicPort) → lua :\(Self.luaPort)\n".data(using: .utf8)!)
+        FileHandle.standardError.write(
+            "bridge front: :\(Self.publicPort) → lua :\(Self.luaPort), :\(Self.localPort) (+ /ws) → lua :\(Self.luaLocalPort)\n".data(using: .utf8)!)
+    }
+
+    private func run(_ app: some ApplicationProtocol & Sendable, _ name: String) -> Task<Void, Never> {
+        Task {
+            do {
+                try await app.run()
+            } catch {
+                FileHandle.standardError.write("bridge front \(name) stopped: \(error)\n".data(using: .utf8)!)
+                await MainActor.run { BridgeFront.shared.lastError = "\(name): \(error)" }
+            }
+        }
     }
 
     func stop() {
-        server?.cancel()
-        server = nil
+        servers.forEach { $0.cancel() }
+        servers = []
         bonjour?.stop()
         bonjour = nil
     }
@@ -152,5 +178,49 @@ struct LuaProxy: HTTPResponder {
             if let fieldName = HTTPField.Name(name) { headers.append(HTTPField(name: fieldName, value: value)) }
         }
         return Response(status: .init(code: Int(answer.status.code)), headers: headers, body: .init(byteBuffer: answerBody))
+    }
+}
+
+/// One WebSocket client (the mock page) ⇄ the Lua bridge's /ws: every message both ways, until either side closes.
+enum WebSocketPipe {
+    static let maxMessage = 1 << 22
+
+    static func relay(_ inbound: WebSocketInboundStream, _ outbound: WebSocketOutboundWriter, upstream: String,
+                      logger: Logger) async throws {
+        let log: @Sendable (String) -> Void = { text in FileHandle.standardError.write("ws pipe: \(text)\n".data(using: .utf8)!) }
+        do {
+        let closed = try await WebSocketClient.connect(url: upstream, configuration: .init(maxFrameSize: maxMessage),
+                                                       logger: logger) { upIn, upOut, _ in
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    do {
+                        for try await message in inbound.messages(maxSize: maxMessage) {
+                            try await upOut.write(frame(message))
+                        }
+                    } catch { log("client side error: \(error)"); throw error }
+                }
+                group.addTask {
+                    do {
+                        for try await message in upIn.messages(maxSize: maxMessage) {
+                            try await outbound.write(frame(message))
+                        }
+                    } catch { log("lua side error: \(error)"); throw error }
+                }
+                _ = try await group.next()  // one side closed: end the other
+                group.cancelAll()
+            }
+        }
+        _ = closed
+        } catch {
+            log("failed: \(error)")
+            throw error
+        }
+    }
+
+    private static func frame(_ message: WebSocketMessage) -> WebSocketOutboundWriter.OutboundFrame {
+        switch message {
+        case .text(let text): .text(text)
+        case .binary(let buffer): .binary(buffer)
+        }
     }
 }

@@ -149,6 +149,7 @@ deckBridge = {
   lan = config.interface == "lan",
   -- The Clawd hub fronts the remote port (.work/plans/clawd-hub-bridge.md phase 8.1): the hub listens on 7353 and
   -- proxies here, so this bridge takes 17353 on localhost only and leaves mDNS to the hub. `lan` URLs still say 7353.
+  -- The local port follows (7352 → 17352): the hub serves 7352, the WebSocket included.
   behindHub = config.behindHub == true,
   worktrees = {},
   payload = nil,
@@ -1349,7 +1350,9 @@ local function listen(slot, port, interface, callback, websocket, attempt)
   end
 end
 
-listen("server", PORT, "localhost", onLocalRequest, onMessage)
+-- Behind the Clawd hub the local port moves too (step 8.4a): the hub serves 7352 (HTTP + /ws) and proxies to 17352.
+local HUB_LOCAL_PORT = 17352
+listen("server", deckBridge.behindHub and HUB_LOCAL_PORT or PORT, "localhost", onLocalRequest, onMessage)
 local HUB_REMOTE_PORT = 17353  -- the remote API behind the Clawd hub (localhost only)
 if deckBridge.behindHub then
   listen("remote", HUB_REMOTE_PORT, "localhost", onRemoteRequest)
