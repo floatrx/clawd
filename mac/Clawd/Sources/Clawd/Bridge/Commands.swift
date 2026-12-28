@@ -14,7 +14,7 @@ actor CommandCenter {
     static let swiftCommands: Set<String> = ["say", "answer", "go", "enter", "mac", "turn", "tab", "next", "send", "jog",
                                              "focus", "stay_awake", "pr", "meeting", "wifi_add", "app"]
     /// Commands that post key / scroll / media events: Swift runs them only once Clawd has Accessibility (else Lua does).
-    static let keyCommands: Set<String> = ["turn", "tab", "next", "send", "jog"]
+    static let keyCommands: Set<String> = ["tab", "next", "send", "jog"]
     static let detailTTL = 3.0
     static let historyBackoff = 30.0
     static let pendingDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/hooks/next-pending")
@@ -64,8 +64,16 @@ actor CommandCenter {
                 return nil
             })
         case "turn":
+            // Orca's RPC, not its Next / Previous worktree chord: a posted chord acked but Orca (Electron) ignored it,
+            // in front and in the background (2026-12-29). worktree.ps lists by recent activity, so that order moves on
+            // every switch and −1 did not undo +1; a stable order (repo, branch, id) does. Wraps like Orca.
             let back = (message["step"]?.luaNumber ?? 1) < 0
-            return Self.ack(cmd, await pressInOrca(back ? Input.previousWorktree : Input.nextWorktree, background: true))
+            let list = await BridgeState.shared.worktrees.filter { $0.id != nil }
+                .sorted { ($0.repo ?? "", $0.name ?? "", $0.id ?? "") < ($1.repo ?? "", $1.name ?? "", $1.id ?? "") }
+            guard !list.isEmpty else { return Self.ack(cmd, "no worktrees yet") }
+            let at = list.firstIndex { $0.active } ?? 0
+            let next = list[(at + (back ? -1 : 1) + list.count) % list.count]
+            return Self.ack(cmd, await go(next.id, nil))
         case "tab":
             return Self.ack(cmd, await pressInOrca(Input.nextTab, background: false))
         case "next":

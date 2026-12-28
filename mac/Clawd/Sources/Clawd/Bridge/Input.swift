@@ -44,12 +44,36 @@ enum Input {
     }
 
     /// One chord: to the front app, or straight to a process (`pid`) without raising it.
+    /// As a real keyboard (and hs.eventtap.keyStroke) does it: each modifier goes down as its own event, then the key,
+    /// then the modifiers go up. One key event that only carries the flags acked fine but Orca (Electron) ignored it
+    /// (2026-12-29: `turn` ±1 left the worktree where it was). Arrow keys carry Fn + NumPad, as from the hardware.
     static func press(_ chord: Chord, pid: pid_t? = nil) {
         let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: chord.key, keyDown: down) else { continue }
-            event.flags = chord.flags
+        let modifiers: [(CGEventFlags, CGKeyCode)] = [(.maskCommand, 55), (.maskShift, 56), (.maskAlternate, 58), (.maskControl, 59)]
+            .filter { chord.flags.contains($0.0) }
+        func post(_ event: CGEvent?) {
+            guard let event else { return }
             if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+        }
+        var held: CGEventFlags = []
+        for (flag, code) in modifiers {
+            held.insert(flag)
+            let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
+            event?.flags = held
+            post(event)
+        }
+        var keyFlags = chord.flags
+        if (123...126).contains(chord.key) { keyFlags.formUnion([.maskSecondaryFn, .maskNumericPad]) }
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: chord.key, keyDown: down)
+            event?.flags = keyFlags
+            post(event)
+        }
+        for (flag, code) in modifiers.reversed() {
+            held.remove(flag)
+            let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+            event?.flags = held
+            post(event)
         }
     }
 
