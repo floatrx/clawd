@@ -14,6 +14,8 @@ actor BridgeState {
     static let remotePort = 7353
 
     private(set) var worktrees: [Worktree] = []
+    /// paneKey → Orca's own 200-character cut of the last assistant message (the agent detail's fallback).
+    private(set) var rawLast: [String: String] = [:]
     private var buckets: [String: String] = [:]
     private let events = Core.newEventLog(Int(Date().timeIntervalSince1970 * 1000), BridgeState.eventCapacity)
     private var lanURLs: [String] = []
@@ -43,6 +45,13 @@ actor BridgeState {
         do {
             let result = try await orca.call("worktree.ps", [:])
             let fresh = Core.worktreesOf(["result": result])
+            var last: [String: String] = [:]
+            for worktree in result["worktrees"]?.luaItems ?? [] {
+                for agent in worktree["agents"]?.luaItems ?? [] {
+                    if let key = agent["paneKey"]?.string, let text = agent["lastAssistantMessage"]?.string { last[key] = text }
+                }
+            }
+            rawLast = last
             let (newEvents, seen) = Core.transitions(buckets, fresh)
             buckets = seen
             worktrees = fresh

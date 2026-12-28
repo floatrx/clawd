@@ -1,0 +1,202 @@
+import AppKit
+import AsyncHTTPClient
+import ClawdCore
+import Foundation
+import NIOCore
+
+/// Step 8.6 (.work/plans/clawd-hub-bridge.md): `/api/cmd` and `/api/agent` in Swift. They move together because `say` /
+/// `answer` record their progress ("sending" → sent ✓ / failed) and `/api/agent` shows it to the knob and the watch.
+/// Commands move one at a time: those in `swiftCommands` run here, every other one is forwarded unchanged to the Lua
+/// bridge's own /api/cmd. `go` / `enter` stay with Lua until the user agrees to a test (they switch the screen).
+actor CommandCenter {
+    static let shared = CommandCenter()
+    static let swiftCommands: Set<String> = ["say", "answer"]
+    static let detailTTL = 3.0
+    static let historyBackoff = 30.0
+    static let pendingDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/hooks/next-pending")
+
+    struct Progress { var at: Int; var ok: Bool?; var note: String? }
+    struct Detail { var message: String?; var question: Question?; var at: Date; var since: JSON? }
+
+    private var sends: [String: Progress] = [:]
+    private var answers: [String: Progress] = [:]
+    private var details: [String: Detail] = [:]
+    private var fetching: Set<String> = []
+    private var failedAt: [String: Date] = [:]
+
+    // MARK: /api/cmd
+
+    /// Runs one command and returns the ack JSON, or nil when Lua should take it (the caller forwards the request).
+    func run(_ message: JSON, via: String) async -> JSON? {
+        let cmd = message["cmd"]?.string
+        guard let cmd, Self.swiftCommands.contains(cmd) else { return nil }
+        let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.localizedName ?? "?" }
+        SwiftRoutes.trail("cmd \(cmd) via \(via) · front=\(front) [swift]")
+        if let refusal = Core.commandRefusal(cmd, via) { return Self.ack(cmd, refusal) }
+        switch cmd {
+        case "say":
+            let problem = await say(message)
+            return Self.ack(cmd, problem, problem == nil ? "sending" : nil)
+        case "answer":
+            let problem = await answer(message)
+            return Self.ack(cmd, problem, problem == nil ? "answering" : nil)
+        default:
+            return nil
+        }
+    }
+
+    static func ack(_ cmd: String, _ problem: String?, _ note: String? = nil) -> JSON {
+        var out: [String: JSON] = ["type": "ack", "v": .number(Double(Core.PROTOCOL)), "cmd": .string(cmd), "ok": .bool(problem == nil)]
+        if let text = problem ?? note { out["note"] = .string(text) }
+        return .object(out)
+    }
+
+    private static func orcaRunning() async -> Bool {
+        await MainActor.run { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.stablyai.orca").isEmpty }
+    }
+
+    private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+
+    /// `say`: a prompt into a chat session (agent.send). Answers at once; the send runs on and records its outcome.
+    private func say(_ message: JSON) async -> String? {
+        if let problem = Core.sayProblem(message) { return problem }
+        let worktrees = await BridgeState.shared.worktrees
+        guard let (agent, _) = Core.agentById(worktrees, message["id"]?.string) else { return "unknown agent" }
+        guard let sessionId = Core.sessionIdOf(agent.id) else { return "only chat agents take text" }
+        guard await Self.orcaRunning() else { return "Orca is not running" }
+        let text = (message["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let started = Date()
+        sends[agent.id] = Progress(at: Self.nowMs(), note: "sending")
+        let agentId = agent.id
+        Task {
+            do {
+                _ = try await OrcaAgent(sessionId: sessionId).say(text)
+                await self.record(send: agentId, Progress(at: Self.nowMs(), ok: true))
+                let pending = Self.pendingDir.appendingPathComponent(sessionId)
+                let variants = Core.parseVariants(try? String(contentsOf: pending, encoding: .utf8))
+                if Core.usesVariants(text, variants) { try? FileManager.default.removeItem(at: pending) }
+                SwiftRoutes.trail("say \(sessionId) (\(text.count) chars) → sent in \(Int(Date().timeIntervalSince(started) * 1000)) ms [swift]")
+                await BridgeState.shared.poll()
+            } catch {
+                await self.record(send: agentId, Progress(at: Self.nowMs(), ok: false, note: "\(error)"))
+                SwiftRoutes.trail("say \(sessionId) (\(text.count) chars) → failed: \(error) [swift]")
+            }
+        }
+        return nil
+    }
+
+    /// `answer`: a pick for the agent's pending question (agentSession.respondToQuestion, or the stop-then-send fallback).
+    private func answer(_ message: JSON) async -> String? {
+        if let problem = Core.answerProblem(message) { return problem }
+        let worktrees = await BridgeState.shared.worktrees
+        guard let (agent, _) = Core.agentById(worktrees, message["id"]?.string) else { return "unknown agent" }
+        guard let sessionId = Core.sessionIdOf(agent.id) else { return "only chat agents ask questions" }
+        guard await Self.orcaRunning() else { return "Orca is not running" }
+        var request: [String: JSON] = ["itemId": message["itemId"] ?? .null,
+                                       "revision": .number((message["revision"]?.number ?? 0).rounded(.down))]
+        if let option = message["optionId"] { request["optionId"] = option }
+        if let picks = message["answers"] { request["answers"] = picks }
+        let started = Date()
+        answers[agent.id] = Progress(at: Self.nowMs(), note: "answering")
+        let agentId = agent.id
+        Task {
+            let ms = { Int(Date().timeIntervalSince(started) * 1000) }
+            do {
+                _ = try await OrcaAgent(sessionId: sessionId).answer(.object(request))
+                await self.record(answer: agentId, Progress(at: Self.nowMs(), ok: true), clearDetail: true)
+                SwiftRoutes.trail("answer \(sessionId) → answered in \(ms()) ms [swift]")
+                await BridgeState.shared.poll()
+            } catch {
+                await self.record(answer: agentId, Progress(at: Self.nowMs(), ok: false, note: "\(error)"))
+                SwiftRoutes.trail("answer \(sessionId) → failed in \(ms()) ms: \(error) [swift]")
+            }
+        }
+        return nil
+    }
+
+    private func record(send id: String, _ progress: Progress) { sends[id] = progress }
+    private func record(answer id: String, _ progress: Progress, clearDetail: Bool = false) {
+        answers[id] = progress
+        if clearDetail { details[id] = nil }  // the answered question must not linger in GET /api/agent
+    }
+
+    // MARK: /api/agent
+
+    /// GET /api/agent?id= — Lua's agentDetail: the full last message (history, refreshed in the background), the Next
+    /// variants, the pending question, and the send / answer progress. nil = unknown agent.
+    func detail(_ id: String?) async -> JSON? {
+        let (worktrees, rawLast) = await (BridgeState.shared.worktrees, BridgeState.shared.rawLast)
+        guard let (agent, worktree) = Core.agentById(worktrees, id) else { return nil }
+        let sessionId = Core.sessionIdOf(agent.id)
+        let cached = details[agent.id]
+        if let sessionId, cached == nil || cached?.since != agent.since || Date().timeIntervalSince(cached!.at) > Self.detailTTL {
+            refresh(agent, sessionId)
+        }
+        // An empty history text (40 items of tool calls) counts as missing: Orca's 200-character cut is better.
+        let fresh = cached != nil && cached?.since == agent.since && !(cached?.message ?? "").isEmpty
+        var out: [String: JSON] = [
+            "v": .number(Double(Core.PROTOCOL)), "id": .string(agent.id), "chat": .bool(agent.chat), "bucket": .string(agent.bucket),
+            "message": .string(Core.stripNextLines(fresh ? cached?.message : rawLast[agent.id] ?? "")),
+            "full": .bool(fresh || sessionId == nil),
+            "next": .array((sessionId.map { Core.parseVariants(try? String(contentsOf: Self.pendingDir.appendingPathComponent($0), encoding: .utf8)) } ?? [])
+                .map { .string($0) }),
+        ]
+        if let value = worktree.id { out["worktreeId"] = .string(value) }
+        if let value = worktree.name { out["worktree"] = .string(value) }
+        if let value = agent.kind { out["kind"] = .string(value) }
+        if let value = agent.state { out["state"] = .string(value) }
+        if let value = agent.since { out["since"] = value }
+        if cached?.since == agent.since, let question = cached?.question,
+           let data = try? JSONEncoder().encode(question), let json = try? JSONDecoder().decode(JSON.self, from: data) {
+            out["question"] = json
+        }
+        if let send = sends[agent.id] { out["send"] = Self.json(send) }
+        if let answer = answers[agent.id] { out["answer"] = Self.json(answer) }
+        return .object(out)
+    }
+
+    private static func json(_ progress: Progress) -> JSON {
+        var out: [String: JSON] = ["at": .number(Double(progress.at))]
+        if let ok = progress.ok { out["ok"] = .bool(ok) }
+        if let note = progress.note { out["note"] = .string(note) }
+        return .object(out)
+    }
+
+    private func refresh(_ agent: Agent, _ sessionId: String) {
+        guard !fetching.contains(agent.id) else { return }
+        if let failed = failedAt[agent.id], Date().timeIntervalSince(failed) < Self.historyBackoff { return }
+        fetching.insert(agent.id)
+        let id = agent.id, since = agent.since
+        Task {
+            do {
+                let history = try await OrcaAgent(sessionId: sessionId).history()
+                await self.store(id, Detail(message: history["message"]?.string, question: Core.questionOf(history["question"]),
+                                            at: Date(), since: since))
+            } catch {
+                await self.failed(id)
+                SwiftRoutes.trail("history \(sessionId) failed: \(error) [swift]")
+            }
+        }
+    }
+
+    private func store(_ id: String, _ detail: Detail) { fetching.remove(id); failedAt[id] = nil; details[id] = detail }
+    private func failed(_ id: String) { fetching.remove(id); failedAt[id] = Date() }
+}
+
+/// Forwards a command Swift does not run yet to the Lua bridge's /api/cmd, unchanged (its auth runs there again).
+enum LuaCommand {
+    static func forward(headers: [String: String], body: Data) async -> SwiftRoutes.Reply {
+        var request = HTTPClientRequest(url: "http://127.0.0.1:\(BridgeFront.luaLocalPort)/api/cmd")
+        request.method = .POST
+        let skipped: Set<String> = ["host", "content-length", "connection", "transfer-encoding"]
+        for (name, value) in headers where !skipped.contains(name.lowercased()) { request.headers.add(name: name, value: value) }
+        request.body = .bytes(ByteBuffer(bytes: body))
+        do {
+            let answer = try await HTTPClient.shared.execute(request, timeout: .seconds(30))
+            let data = try await answer.body.collect(upTo: 1 << 20)
+            return SwiftRoutes.Reply(status: Int(answer.status.code), body: Data(buffer: data))
+        } catch {
+            return SwiftRoutes.json(502, ["error": "bridge unavailable"])
+        }
+    }
+}

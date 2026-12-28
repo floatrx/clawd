@@ -31,7 +31,8 @@ final class RouteFlags: Sendable {
 
 /// The bridge routes ported to Swift, behind the same auth as Lua's `onApi` (bridge.lua:1195).
 enum SwiftRoutes {
-    static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day", "/api/mac", "/api/prs"]
+    static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day", "/api/mac", "/api/prs",
+                                     "/api/cmd", "/api/agent"]
     static func handles(_ path: String) -> Bool { ported.contains(path) }
 
     struct Reply {
@@ -86,7 +87,7 @@ enum SwiftRoutes {
             }
             device = (id, key)
         }
-        var reply = await route(method: method, path: path, query: query, body: body, peer: peer)
+        var reply = await route(method: method, path: path, query: query, body: body, peer: peer, headers: headers)
         if let device, path != "/api/firmware", let nonce = Core.header(headers, "X-Clawd-Nonce") {
             reply.headers["X-Clawd-Sig"] = Hash.hmacSHA256Hex(key: device.key, nonce + "\n" + Hash.sha256Hex(reply.body))
         }
@@ -98,8 +99,20 @@ enum SwiftRoutes {
         await route(method: "GET", path: path, query: query, body: Data(), peer: "cli")
     }
 
-    private static func route(method: String, path: String, query: [String: String], body: Data, peer: String) async -> Reply {
+    private static func route(method: String, path: String, query: [String: String], body: Data, peer: String,
+                              headers: [String: String] = [:]) async -> Reply {
         switch (method, path) {
+        case ("POST", "/api/cmd"):
+            // As Lua: a table with a string `cmd`, and not `hello` (that one is the WebSocket's).
+            guard let message = try? JSONDecoder().decode(JSON.self, from: body), message.isTable,
+                  let cmd = message["cmd"]?.string, cmd != "hello" else {
+                return json(400, ["error": "bad command"])
+            }
+            if let ack = await CommandCenter.shared.run(message, via: "http \(peer)") { return json(200, ack) }
+            return await LuaCommand.forward(headers: headers, body: body)  // not ported yet: Lua runs it
+        case ("GET", "/api/agent"):
+            guard let detail = await CommandCenter.shared.detail(query["id"]) else { return json(404, ["error": "unknown agent"]) }
+            return json(200, detail)
         case ("GET", "/api/ping"):
             return json(200, ["v": .number(Double(Core.PROTOCOL)), "ok": true, "at": .number(nowMs())])
         case ("GET", "/api/state"):
