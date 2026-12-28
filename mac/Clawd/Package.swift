@@ -17,8 +17,12 @@ let package = Package(
             dependencies: [
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
+                "ClawdCore",
             ],
             path: "Sources/Clawd"
-        )
+        ),
+        // The bridge's pure logic (bridge/core.lua ported 1:1, phase 8.2): Foundation + CryptoKit only.
+        .target(name: "ClawdCore", path: "Sources/ClawdCore"),
+        .testTarget(name: "ClawdCoreTests", dependencies: ["ClawdCore"], path: "Tests/ClawdCoreTests"),
     ]
 )
