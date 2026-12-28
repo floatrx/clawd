@@ -10,11 +10,16 @@ enum Snapshot {
         guard let flag = args.firstIndex(of: "--snapshot"), args.indices.contains(flag + 1) else { return }
         let dir = URL(fileURLWithPath: args[flag + 1], isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // The first health check, so the shots show real states (the main run loop drives the main-actor task).
+        var checked = false
+        Task { await Monitor.shared.refresh(); checked = true }
+        let deadline = Date().addingTimeInterval(10)
+        while !checked && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let suffix = appearance == .aqua ? "light" : "dark"
-            render(MenuView(), size: NSSize(width: 320, height: 0), appearance: appearance,
+            render(MenuView(), size: NSSize(width: 340, height: 0), appearance: appearance,
                    to: dir.appendingPathComponent("menu-\(suffix).png"))
-            render(DashboardView(), size: NSSize(width: 720, height: 460), appearance: appearance,
+            render(DashboardView(), size: NSSize(width: 760, height: 520), appearance: appearance,
                    to: dir.appendingPathComponent("dashboard-\(suffix).png"))
         }
         exit(0)

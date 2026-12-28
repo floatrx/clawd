@@ -7,6 +7,7 @@ import SwiftUI
 struct ClawdApp: App {
     init() {
         Snapshot.runIfAsked()
+        Monitor.shared.start()
     }
 
     var body: some Scene {

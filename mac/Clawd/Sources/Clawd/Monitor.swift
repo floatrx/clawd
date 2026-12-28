@@ -1,0 +1,45 @@
+import Foundation
+import Observation
+
+/// Polls every service's health and the knob's status. One instance for the app; the views observe it.
+@MainActor
+@Observable
+final class Monitor {
+    static let shared = Monitor()
+    static let interval: Duration = .seconds(5)
+
+    private(set) var health: [String: Health] = [:]
+    private(set) var knob: KnobStatus?
+    private(set) var checkedAt: Date?
+    private var loop: Task<Void, Never>?
+
+    func health(of service: ServiceInfo) -> Health { health[service.id] ?? .unknown }
+
+    /// The worst level across services — what the menu bar icon will show (phase 3).
+    var worst: Health.Level { health.values.map(\.level).max() ?? .unknown }
+
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(for: Monitor.interval)
+            }
+        }
+    }
+
+    func refresh() async {
+        let knob = KnobStatus.load()
+        let results = await withTaskGroup(of: (String, Health).self) { group in
+            for service in Catalogue.services {
+                group.addTask { (service.id, await Probes.check(service, knob: knob)) }
+            }
+            var out: [String: Health] = [:]
+            for await (id, health) in group { out[id] = health }
+            return out
+        }
+        if results != health { health = results }
+        if knob != self.knob { self.knob = knob }
+        checkedAt = Date()
+    }
+}

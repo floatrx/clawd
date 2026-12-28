@@ -94,6 +94,86 @@ OFFER = pathlib.Path.home() / ".config/orca-deck/firmware/offer.json"  # build.s
 NOTIFY = pathlib.Path(os.environ.get("KNOB_CRASH_NOTIFY", pathlib.Path.home() / ".claude/tg-send.sh"))
 
 
+STATUS_FILE = pathlib.Path.home() / ".config/orca-deck/knob-status.json"
+# The knob's Li-ion curve (knob/deck/battery.cpp): rail mV → %. Above USB_MV the rail is USB, the battery charges.
+BATTERY_CURVE = [(4200, 100), (4100, 90), (4000, 80), (3900, 70), (3800, 58), (3750, 50), (3700, 40), (3650, 28),
+                 (3600, 18), (3500, 8), (3300, 0)]
+USB_MV = 4500
+
+
+def battery_percent(rail_mv):
+    if rail_mv >= BATTERY_CURVE[0][0]:
+        return 100
+    for (hi, hi_pct), (lo, lo_pct) in zip(BATTERY_CURVE, BATTERY_CURVE[1:]):
+        if rail_mv >= lo:
+            return lo_pct + (hi_pct - lo_pct) * (rail_mv - lo) // (hi - lo)
+    return 0
+
+
+class KnobStatus:
+    """The knob's state for the Clawd hub (.work/plans/clawd-hub.md § Knob status): ~/.config/orca-deck/knob-status.json,
+    rewritten atomically on each L line and at most every STATUS_S on other lines. Never a password, host or SSID."""
+    STATUS_S = 10.0
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = {"v": 1}
+        self.written = 0.0
+        try:  # the firmware, last boot and crash outlive a relay restart (the knob says them only at its own boot)
+            previous = json.loads(STATUS_FILE.read_text())
+            self.data.update({key: previous[key] for key in ("fw", "boot", "crash") if key in previous})
+        except (OSError, ValueError):
+            pass
+
+    def seen(self, link, line):
+        now = time.time()
+        with self.lock:
+            self.data.update(link=link, lastLineAt=round(now))
+            if line.startswith("L bat "):
+                self.parse_battery(line)
+            elif line.startswith("L boot #"):
+                found = re.match(r"L boot #(\d+) fw (\w+) (app\d): ([^·]+)", line)
+                if found:
+                    self.data["boot"] = {"n": int(found.group(1)), "reason": found.group(4).strip(), "at": round(now)}
+                    self.data["fw"] = {"sha": found.group(2), "slot": found.group(3)}
+            if line.startswith("L ") or now - self.written >= self.STATUS_S:
+                self.write(now)
+
+    def crashed(self, note, symbols):
+        with self.lock:
+            self.data["crash"] = {"note": note[:300], "symbols": symbols[:5], "at": round(time.time())}
+            self.write(time.time())
+
+    def parse_battery(self, line):
+        pin = re.search(r"pin=(\d+) mV", line)
+        if pin:
+            rail = int(pin.group(1)) * 2  # GPIO1 reads the system rail through a /2 divider
+            self.data["battery"] = {"mv": rail, "usb": rail > USB_MV,
+                                    "percent": None if rail > USB_MV else battery_percent(rail)}
+        up = re.search(r"up (\d+) s", line)
+        if up:
+            self.data["uptime"] = int(up.group(1))
+        rssi = re.search(r"ble rssi (-?\d+) dBm", line)
+        drops = re.search(r"drops (\d+)(?: \(([^)]*)\))?", line)
+        self.data["ble"] = {"rssi": int(rssi.group(1)) if rssi else None,
+                            "drops": int(drops.group(1)) if drops else None,
+                            "lastDrop": drops.group(2) if drops and drops.group(2) else None}
+
+    def write(self, now):
+        self.written = now
+        try:
+            STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            temp = STATUS_FILE.with_suffix(".tmp")
+            temp.write_text(json.dumps(self.data, ensure_ascii=False))
+            os.chmod(temp, 0o600)
+            os.replace(temp, STATUS_FILE)
+        except OSError as error:
+            log(f"status write failed: {error}")
+
+
+STATUS = KnobStatus()
+
+
 def symbolize(note):
     """ "crash: … · pc 0x… · bt 0x… · elf 1a2b3c4d" → the function and file:line of each address, from the flashed
     build's ELF (matched by the sha the knob reports; a different build would name the wrong functions). """
@@ -120,6 +200,7 @@ def report_crash(name, note):
     """A crash line from the knob: logged with the symbols, and sent to Telegram (KNOB_CRASH_NOTIFY, default the
     owner's tg-send.sh); a missing notifier only logs."""
     symbols = symbolize(note)
+    STATUS.crashed(note, symbols)
     for line in symbols:
         log(f"knob ({name}) │   {line}")
     if not NOTIFY.exists():
@@ -339,6 +420,7 @@ class Link:
         if not line.startswith("C "):
             if line:
                 log(f"knob ({self.name}) │ {line}")
+                STATUS.seen(self.name, line)
                 if line.startswith("L crash: "):
                     threading.Thread(target=report_crash, args=(self.name, line[2:]), daemon=True).start()
             return
