@@ -33,6 +33,8 @@ actor PRRadar {
     private(set) var prs: [PR]?
     private var error: String?
     private var refreshedAt = 0.0
+    /// After a rerun: the next GET asks GitHub again (the checks are running).
+    func expire() { refreshedAt = 0 }
     private var task: Task<Void, Never>?
 
     func status() -> Answer {

@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 import AsyncHTTPClient
 import ClawdCore
 import Foundation
@@ -10,7 +11,9 @@ import NIOCore
 /// bridge's own /api/cmd. `go` / `enter` stay with Lua until the user agrees to a test (they switch the screen).
 actor CommandCenter {
     static let shared = CommandCenter()
-    static let swiftCommands: Set<String> = ["say", "answer", "go", "enter", "mac", "turn", "tab", "next", "send", "jog"]
+    static let swiftCommands: Set<String> = ["say", "answer", "go", "enter", "mac", "turn", "tab", "next", "send", "jog",
+                                             "focus", "stay_awake", "pr"]
+    // meeting, wifi_add and app stay with Lua until step 7: they act on its meetings list, Wi-Fi helper and feeds.
     /// Commands that post key / scroll / media events: Swift runs them only once Clawd has Accessibility (else Lua does).
     static let keyCommands: Set<String> = ["turn", "tab", "next", "send", "jog"]
     static let detailTTL = 3.0
@@ -68,6 +71,14 @@ actor CommandCenter {
             return Self.ack(cmd, await Self.jog(message))
         case "mac":
             return Self.ack(cmd, await Self.mac(message))
+        case "focus":
+            return Self.ack(cmd, Self.focus(message))
+        case "stay_awake":
+            let on = message["on"].isTrue
+            await Self.stayAwake(on)
+            return Self.ack(cmd, nil, on ? "the Mac stays awake" : "the Mac may sleep")
+        case "pr":
+            return Self.ack(cmd, await Self.pr(message))
         default:
             return nil
         }
@@ -110,6 +121,71 @@ actor CommandCenter {
             }
         }
         return problem
+    }
+
+    /// focus: the Focus mode through the user's Shortcuts ("Knob Focus On" / "Off"); a failure shows in /api/mac.
+    private static func focus(_ message: JSON) -> String? {
+        let (name, problem) = Core.focusShortcut(message)
+        if let problem { return problem }
+        guard let name else { return "no shortcut for that" }
+        let on = message["on"].isTrue
+        Task {
+            let result = await Proc.run("/usr/bin/shortcuts", ["run", name], timeout: 30)
+            let error: String? = switch result {
+            case .none: "Shortcut \"\(name)\": cannot run shortcuts"
+            case .some(let r) where r.code != 0:
+                "Shortcut \"\(name)\": " + (r.err.split(separator: "\n").first.map(String.init) ?? "exit \(r.code)")
+            default: nil
+            }
+            await MacStatus.shared.setFocusError(error)
+            SwiftRoutes.trail("focus \(on) → \(error ?? "ok") [swift]")
+        }
+        return nil
+    }
+
+    /// stay_awake: hs.caffeinate.set("systemIdle", on) = an IOPM assertion against idle system sleep. The first time Swift
+    /// takes it, the Lua bridge is told "off" too, so a hold it took before the move does not linger.
+    @MainActor private static var assertion: IOPMAssertionID = 0
+    @MainActor private static var toldLua = false
+
+    @MainActor
+    private static func stayAwake(_ on: Bool) async {
+        if !toldLua {
+            toldLua = true
+            let token = BridgeFront.config()["token"] as? String ?? ""
+            _ = await LuaCommand.forward(headers: ["Authorization": "Bearer " + token, "Content-Type": "application/json"],
+                                         body: Data(#"{"cmd":"stay_awake","on":false}"#.utf8))
+        }
+        if on, assertion == 0 {
+            IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                        IOPMAssertionLevel(kIOPMAssertionLevelOn), "Clawd: the knob keeps the Mac awake" as CFString,
+                                        &assertion)
+        } else if !on, assertion != 0 {
+            IOPMAssertionRelease(assertion)
+            assertion = 0
+        }
+        SwiftRoutes.trail("stay awake \(on ? "on" : "off") [swift]")
+    }
+
+    /// pr: open a PR in the browser, or rerun its failed workflow runs (gh run rerun --failed).
+    private static func pr(_ message: JSON) async -> String? {
+        let (problem, found) = Core.prProblem(message, await PRRadar.shared.prs)
+        if let problem { return problem }
+        guard let found else { return "unknown PR" }
+        if message["action"]?.string == "open" {
+            guard let link = found.url.flatMap(URL.init(string:)) else { return "the PR has no URL" }
+            _ = await MainActor.run { NSWorkspace.shared.open(link) }
+            return nil
+        }
+        for run in found.failedRuns {
+            Task {
+                let result = await Proc.run(PRRadar.gh, ["run", "rerun", "\(run)", "--failed", "-R", found.repo], timeout: 60)
+                let verdict = result.map { $0.code == 0 ? "ok" : ($0.err.split(separator: "\n").first.map(String.init) ?? "exit \($0.code)") }
+                SwiftRoutes.trail("pr rerun \(found.key) run \(run) → \(verdict ?? "gh not found") [swift]")
+                await PRRadar.shared.expire()  // the next GET refreshes: the checks are running again
+            }
+        }
+        return nil
     }
 
     /// jog: the knob's Jog Wheel acts on the front app, as the keyboard would (bridge.lua jogCommand).

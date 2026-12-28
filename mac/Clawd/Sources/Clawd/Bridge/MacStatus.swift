@@ -55,6 +55,10 @@ actor MacStatus {
     var refreshesNowPlaying = true
     var refreshesClaudeUsage = true
 
+    /// The last Focus shortcut failure (cmd "focus"), shown on the knob until a run succeeds.
+    private(set) var focusError: String?
+    func setFocusError(_ text: String?) { focusError = text }
+
     func configure(nowPlaying: Bool, claudeUsage: Bool) {
         refreshesNowPlaying = nowPlaying
         refreshesClaudeUsage = claudeUsage
@@ -79,7 +83,7 @@ actor MacStatus {
         out.cpu = Core.cpuPercent(cpuTicks, current)
         cpuTicks = current
         out.playing = nowPlaying
-        out.focusError = nil
+        out.focusError = focusError
         out.claude = claudeUsage
         out.claudeError = claudeUsageError
         let seconds = Date().timeIntervalSince1970
