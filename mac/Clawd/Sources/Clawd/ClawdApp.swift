@@ -7,6 +7,7 @@ import SwiftUI
 struct ClawdApp: App {
     init() {
         AgentTool.runIfAsked()
+        BridgeGetTool.runIfAsked()
         Snapshot.runIfAsked()
         CommandLineTool.runIfAsked()
         Lifecycle.begin()

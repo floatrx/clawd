@@ -31,7 +31,7 @@ final class RouteFlags: Sendable {
 
 /// The bridge routes ported to Swift, behind the same auth as Lua's `onApi` (bridge.lua:1195).
 enum SwiftRoutes {
-    static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day"]
+    static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day", "/api/mac", "/api/prs"]
     static func handles(_ path: String) -> Bool { ported.contains(path) }
 
     struct Reply {
@@ -93,6 +93,11 @@ enum SwiftRoutes {
         return reply
     }
 
+    /// A ported GET route's answer without auth, for `Clawd --bridge-get` (in-process, no server).
+    static func get(_ path: String, query: [String: String] = [:]) async -> Reply {
+        await route(method: "GET", path: path, query: query, body: Data(), peer: "cli")
+    }
+
     private static func route(method: String, path: String, query: [String: String], body: Data, peer: String) async -> Reply {
         switch (method, path) {
         case ("GET", "/api/ping"):
@@ -121,6 +126,10 @@ enum SwiftRoutes {
             let day = (try? Data(contentsOf: config.appendingPathComponent("day/\(date).json")))
                 .flatMap { try? JSONDecoder().decode(Day.self, from: $0) } ?? Day(date: date)
             return encode(200, Core.dayView(day, minute, 6))
+        case ("GET", "/api/mac"):
+            return encode(200, await MacStatus.shared.status())
+        case ("GET", "/api/prs"):
+            return encode(200, await PRRadar.shared.status())
         default:
             return json(404, ["error": "not found"])
         }
