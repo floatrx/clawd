@@ -10,7 +10,9 @@ import NIOCore
 /// bridge's own /api/cmd. `go` / `enter` stay with Lua until the user agrees to a test (they switch the screen).
 actor CommandCenter {
     static let shared = CommandCenter()
-    static let swiftCommands: Set<String> = ["say", "answer"]
+    static let swiftCommands: Set<String> = ["say", "answer", "go", "enter", "mac", "turn", "tab", "next", "send", "jog"]
+    /// Commands that post key / scroll / media events: Swift runs them only once Clawd has Accessibility (else Lua does).
+    static let keyCommands: Set<String> = ["turn", "tab", "next", "send", "jog"]
     static let detailTTL = 3.0
     static let historyBackoff = 30.0
     static let pendingDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/hooks/next-pending")
@@ -30,6 +32,11 @@ actor CommandCenter {
     func run(_ message: JSON, via: String) async -> JSON? {
         let cmd = message["cmd"]?.string
         guard let cmd, Self.swiftCommands.contains(cmd) else { return nil }
+        let needsKeys = Self.keyCommands.contains(cmd) || (cmd == "mac" && Input.mediaKeys[message["action"]?.string ?? ""] != nil)
+        if needsKeys && !Input.trusted {
+            Input.askForTrust()  // macOS lists Clawd under Accessibility; until it is on, Lua presses the keys
+            return nil
+        }
         let front = await MainActor.run { NSWorkspace.shared.frontmostApplication?.localizedName ?? "?" }
         SwiftRoutes.trail("cmd \(cmd) via \(via) · front=\(front) [swift]")
         if let refusal = Core.commandRefusal(cmd, via) { return Self.ack(cmd, refusal) }
@@ -40,9 +47,119 @@ actor CommandCenter {
         case "answer":
             let problem = await answer(message)
             return Self.ack(cmd, problem, problem == nil ? "answering" : nil)
+        case "go":
+            return Self.ack(cmd, await go(message["id"]?.string, message["pane"]?.string))
+        case "enter":
+            return Self.ack(cmd, await MainActor.run { () -> String? in
+                guard let app = Input.orca else { return "Orca is not running" }
+                app.activate()
+                return nil
+            })
+        case "turn":
+            let back = (message["step"]?.luaNumber ?? 1) < 0
+            return Self.ack(cmd, await pressInOrca(back ? Input.previousWorktree : Input.nextWorktree, background: true))
+        case "tab":
+            return Self.ack(cmd, await pressInOrca(Input.nextTab, background: false))
+        case "next":
+            return Self.ack(cmd, await pressInOrca(Input.right, background: false))
+        case "send":
+            return Self.ack(cmd, await pressInOrca(Input.returnKey, background: false))
+        case "jog":
+            return Self.ack(cmd, await Self.jog(message))
+        case "mac":
+            return Self.ack(cmd, await Self.mac(message))
         default:
             return nil
         }
+    }
+
+    /// go: Orca opens the worktree (`worktree.activate`, navigation "host") or reveals a terminal pane
+    /// (`terminal.reveal`) — the RPCs bridge/reveal.cjs called. Answers at once; the outcome goes to the trail.
+    private func go(_ id: String?, _ pane: String?) async -> String? {
+        guard let id, !id.isEmpty else { return "go needs an id" }
+        guard await Self.orcaRunning() else { return "Orca is not running" }
+        let method: String, params: JSON, label: String
+        if let pane, !pane.isEmpty {
+            let parts = pane.split(separator: ":", maxSplits: 1).map(String.init)
+            var fields: [String: JSON] = ["worktreeId": .string(id), "tabId": .string(parts[0])]
+            if parts.count > 1 { fields["leafId"] = .string(parts[1]) }
+            (method, params, label) = ("terminal.reveal", .object(fields), "reveal")
+        } else {
+            (method, params, label) = ("worktree.activate", ["worktree": .string("id:" + id), "navigation": "host"], "activate")
+        }
+        Task {
+            do {
+                let result = try await OrcaClient().call(method, params)
+                let verdict = result["navigated"] ?? result["activated"] ?? .null
+                SwiftRoutes.trail("\(label) → \(verdict == .bool(true) ? "true" : verdict == .bool(false) ? "false" : "\(verdict)") [swift]")
+            } catch {
+                SwiftRoutes.trail("\(label) → failed: \(error) [swift]")
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+            await BridgeState.shared.poll()
+        }
+        return nil
+    }
+
+    private func pressInOrca(_ chord: Input.Chord, background: Bool) async -> String? {
+        let problem = await Input.pressInOrca(chord, background: background)
+        if problem == nil {
+            Task {
+                try? await Task.sleep(for: .milliseconds(120))  // REPOLL_SECONDS: the state follows the press
+                await BridgeState.shared.poll()
+            }
+        }
+        return problem
+    }
+
+    /// jog: the knob's Jog Wheel acts on the front app, as the keyboard would (bridge.lua jogCommand).
+    @MainActor
+    private static func jog(_ message: JSON) -> String? {
+        if let problem = Core.jogProblem(message) { return problem }
+        if message["reset"].isTruthy {
+            Input.press(Input.resetZoom)
+            return nil
+        }
+        let value = Int(message["value"]?.luaNumber ?? 0)
+        if message["mode"]?.string == "scroll" {
+            Input.scroll(lines: Int32(value * 3))  // 3 lines a detent, down for +
+            return nil
+        }
+        guard let chords = Input.jog[message["mode"]?.string ?? ""] else { return "unknown jog mode" }
+        for _ in 0..<abs(value) { Input.press(value > 0 ? chords.up : chords.down) }
+        return nil
+    }
+
+    /// mac: media keys to whatever player has them; the output volume / mute; the mic mute / level (bridge.lua macCommand).
+    @MainActor
+    private static func mac(_ message: JSON) -> String? {
+        if let problem = Core.macProblem(message) { return problem }
+        let action = message["action"]?.string ?? ""
+        if let key = Input.mediaKeys[action] {
+            Input.mediaKey(key)
+            return nil
+        }
+        if action == "inmute" || action == "involume" {
+            guard let mic = Audio.defaultDevice(input: true) else { return "no microphone" }
+            if action == "inmute" {
+                let want = message["value"]?.bool ?? !(Audio.muted(mic, input: true) ?? false)
+                guard Input.setMuted(mic, input: true, want) else { return "the microphone cannot mute" }
+                SwiftRoutes.trail("mic \(want ? "muted" : "live") [swift]")
+            } else {
+                let level = max(0, min(100, (Audio.volume(mic, input: true) ?? 0) * 100 + (message["value"]?.luaNumber ?? 0)))
+                _ = Input.setVolume(mic, input: true, level / 100)
+            }
+            return nil
+        }
+        guard let device = Audio.defaultDevice(input: false) else { return "no output device" }
+        if action == "mute" {
+            _ = Input.setMuted(device, input: false, !(Audio.muted(device, input: false) ?? false))
+        } else {
+            let volume = max(0, min(100, (Audio.volume(device, input: false) ?? 0) * 100 + (message["value"]?.luaNumber ?? 0)))
+            _ = Input.setVolume(device, input: false, volume / 100)
+            if volume > 0, Audio.muted(device, input: false) == true { _ = Input.setMuted(device, input: false, false) }
+        }
+        return nil
     }
 
     static func ack(_ cmd: String, _ problem: String?, _ note: String? = nil) -> JSON {
