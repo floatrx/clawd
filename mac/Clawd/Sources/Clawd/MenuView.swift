@@ -18,10 +18,18 @@ struct MenuView: View {
                 .padding(.bottom, 8)
 
             ForEach(Catalogue.services) { service in
-                ServiceRow(service: service, health: monitor.health(of: service), compact: true)
-                    .padding(.horizontal, 12)
+                HStack {
+                    ServiceRow(service: service, health: monitor.health(of: service), compact: true)
+                    ServiceActions(service: service)
+                }
+                .padding(.horizontal, 12)
                     .padding(.vertical, 4)
             }
+
+            Divider().padding(.vertical, 6)
+
+            PauseAllControls()
+                .padding(.horizontal, 12)
 
             Divider().padding(.vertical, 6)
 
@@ -98,7 +106,7 @@ struct HealthDot: View {
         switch level {
         case .unknown: .secondary.opacity(0.4)
         case .ok: .green
-        case .warning: .yellow
+        case .paused, .warning: .yellow
         case .failed: .red
         }
     }
@@ -107,6 +115,7 @@ struct HealthDot: View {
         switch level {
         case .unknown: "невідомо"
         case .ok: "працює"
+        case .paused: "на паузі"
         case .warning: "попередження"
         case .failed: "збій"
         }

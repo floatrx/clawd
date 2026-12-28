@@ -6,7 +6,8 @@ enum Probes {
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     private static let config = home.appendingPathComponent(".config/orca-deck")
 
-    static func check(_ service: ServiceInfo, knob: KnobStatus?) async -> Health {
+    static func check(_ service: ServiceInfo, knob: KnobStatus?, pause: Pauses.Entry?) async -> Health {
+        if let pause { return paused(pause) }
         switch service.id {
         case "relay": return await relay(service, knob: knob)
         case "bridge": return await bridge()
@@ -16,6 +17,19 @@ enum Probes {
         case "wifi": return helper("Clawd Wi-Fi.app", build: "bridge/wifi/build.sh")
         default: return .unknown
         }
+    }
+
+    /// A paused service is not probed: stopped on purpose is not a failure.
+    private static func paused(_ entry: Pauses.Entry) -> Health {
+        var summary = "на паузі"
+        if let until = entry.until {
+            let formatter = DateFormatter()
+            formatter.dateFormat = Calendar.current.isDateInToday(until) ? "HH:mm" : "d MMM HH:mm"
+            formatter.locale = Locale(identifier: "uk_UA")
+            summary += " до \(formatter.string(from: until))"
+        }
+        if entry.reason == .battery { summary += " · Мак на батареї" }
+        return Health(level: .paused, summary: summary)
     }
 
     // MARK: launchd

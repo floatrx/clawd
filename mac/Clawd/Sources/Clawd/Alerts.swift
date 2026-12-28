@@ -71,6 +71,10 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
                     changed = true
                 }
                 episodes[service.id] = episode
+            } else if now.level == .paused {
+                // Paused on purpose: an open failure is frozen, not closed — after the pause it either goes on (no
+                // second banner or Telegram) or recovers. Closing it here re-announced a two-month-old failure.
+                failedChecks[service.id] = 0
             } else if now.level != .unknown {
                 failedChecks[service.id] = 0
                 if let episode = episodes.removeValue(forKey: service.id) {

@@ -61,6 +61,11 @@ private struct ServiceDetail: View {
                     LabeledContent(fact.0) { Text(fact.1).textSelection(.enabled).multilineTextAlignment(.trailing) }
                 }
             }
+            if service.kind != .onDemand {
+                Section {
+                    LabeledContent("Керування") { ServiceActions(service: service) }
+                }
+            }
             Section {
                 LabeledContent("Що робить", value: service.role)
                 LabeledContent("Як запущений", value: service.kind.rawValue)

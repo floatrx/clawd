@@ -12,6 +12,7 @@ enum Shell {
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice  // hs -c reads a non-tty stdin to EOF before it runs
                 do { try process.run() } catch {
                     continuation.resume(returning: (-1, ""))
                     return

@@ -20,7 +20,7 @@ struct MenuBarLabel: View {
         let color: NSColor? = switch level {
         case .unknown: nil
         case .ok: .systemGreen
-        case .warning: .systemYellow
+        case .paused, .warning: .systemYellow
         case .failed: .systemRed
         }
         let size = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)

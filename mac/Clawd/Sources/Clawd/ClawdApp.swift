@@ -7,6 +7,7 @@ import SwiftUI
 struct ClawdApp: App {
     init() {
         Snapshot.runIfAsked()
+        CommandLineTool.runIfAsked()
         Alerts.shared.start()
         Monitor.shared.start()
     }

@@ -3,7 +3,7 @@ import Foundation
 /// A service's health as the hub shows it: a level for the dot and a one-line summary.
 struct Health: Equatable {
     enum Level: Int, Comparable {
-        case unknown, ok, warning, failed
+        case unknown, ok, paused, warning, failed
         static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
     }
 
