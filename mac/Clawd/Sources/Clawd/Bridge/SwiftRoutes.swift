@@ -32,7 +32,11 @@ final class RouteFlags: Sendable {
 /// The bridge routes ported to Swift, behind the same auth as Lua's `onApi` (bridge.lua:1195).
 enum SwiftRoutes {
     static let ported: Set<String> = ["/api/ping", "/api/state", "/api/prompts", "/api/log", "/api/day", "/api/mac", "/api/prs",
-                                     "/api/cmd", "/api/agent"]
+                                     "/api/cmd", "/api/agent", "/api/meetings", "/api/wifi", "/api/enrol",
+                                     "/api/feeds"]
+    /// Served on 7352 only and with the bearer token only (no device signature): Wi-Fi passwords and device keys never
+    /// travel over the LAN or the tunnel (Lua routes them in onLocalRequest, not onApi).
+    static let localOnly: Set<String> = ["/api/wifi", "/api/enrol"]
     static func handles(_ path: String) -> Bool { ported.contains(path) }
 
     struct Reply {
@@ -54,8 +58,13 @@ enum SwiftRoutes {
     /// Answers a request for a ported route: auth first (bearer token or a knob's device signature), then the handler,
     /// then the response signature for a signed knob.
     static func handle(method: String, path: String, target: String, query: [String: String], headers: [String: String],
-                       body: Data, peer: String) async -> Reply {
+                       body: Data, peer: String, local: Bool = true) async -> Reply {
         let token = BridgeFront.config()["token"] as? String
+        if localOnly.contains(path) {
+            guard local else { return json(404, ["error": "not found"]) }
+            guard Core.authorized(headers, token) else { return json(401, ["error": "unauthorized"]) }
+            return await route(method: method, path: path, query: query, body: body, peer: peer, headers: headers)
+        }
         var device: (id: String, key: String)?
         if !Core.authorized(headers, token) {
             let devices = knobDevices()
@@ -110,6 +119,18 @@ enum SwiftRoutes {
             }
             if let ack = await CommandCenter.shared.run(message, via: "http \(peer)") { return json(200, ack) }
             return await LuaCommand.forward(headers: headers, body: body)  // not ported yet: Lua runs it
+        case ("GET", "/api/feeds"):
+            return json(200, await FeedsCenter.shared.status())
+        case ("GET", "/api/meetings"):
+            return json(200, await LocalRoutes.shared.meetingsStatus())
+        case ("GET", "/api/wifi"):
+            return json(200, await LocalRoutes.shared.wifiStatus())
+        case ("POST", "/api/enrol"):
+            let message = try? JSONDecoder().decode(JSON.self, from: body)
+            let problem = await LocalRoutes.shared.enrol(message)
+            var out: [String: JSON] = ["ok": .bool(problem == nil)]
+            if let problem { out["error"] = .string(problem) }
+            return json(problem == nil ? 200 : 400, .object(out))
         case ("GET", "/api/agent"):
             guard let detail = await CommandCenter.shared.detail(query["id"]) else { return json(404, ["error": "unknown agent"]) }
             return json(200, detail)

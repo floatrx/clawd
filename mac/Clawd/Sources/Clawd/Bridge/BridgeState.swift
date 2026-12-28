@@ -65,6 +65,9 @@ actor BridgeState {
         }
     }
 
+    /// The LAN URLs the state carries ([] when there are none — /api/wifi sends the list as is).
+    func lanList() -> [String] { lanURLs }
+
     /// GET /api/state: {v, seq, worktrees, events (after `since`), lan?}.
     func stateJSON(since: String?) throws -> Data {
         struct State: Encodable {

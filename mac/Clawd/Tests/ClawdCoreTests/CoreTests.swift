@@ -571,17 +571,53 @@ private func prNode(_ repo: String, _ number: Int, _ state: String?, extra: [Str
     #expect(Core.commandRefusal("wifi_add", "ws") == "wifi_add needs the bearer token: use POST /api/cmd")
 }
 
-// MARK: - feeds_core.lua (the knob's feed apps) — not part of core.lua
+// MARK: - feeds_core.lua (the knob's feed apps) — FeedsCore
 
-private let feedsReason: Comment = "tests bridge/feeds_core.lua, which is ported with the feeds in phase 7, not core.lua"
+@Test("todoItems: top-level open items only, bold title, detail, the given mark") func todoItems() {
+    let text = "# Todo\n\n- [ ] **Queue app** — build it\n  - [ ] Phase 1 — nested\n- [x] **Done** — no\n" +
+        "- [ ] plain item with `code`\n- [ ] **Given** — x " + FeedsCore.MARK + " 21:05\n"
+    let items = FeedsCore.todoItems(text)
+    #expect(items.count == 3, "count")
+    guard items.count == 3 else { return }
+    #expect(items[0].title == "Queue app"); #expect(items[0].detail == "build it"); #expect(items[0].line == 3)
+    #expect(items[1].title == "plain item with code"); #expect(items[1].detail == "")
+    #expect(items[2].title == "Given"); #expect(items[2].given == "21:05"); #expect(items[2].detail == "x")
+    #expect(FeedsCore.todoItems(String(repeating: "- [ ] a\n", count: 40)).count == FeedsCore.QUEUE_MAX, "capped")
+}
 
-@Test("todoItems: top-level open items only, bold title, detail, the given mark", .disabled(feedsReason)) func todoItems() {}
+@Test("markGiven: marks the line, finds a moved item, replaces an old mark") func markGiven() {
+    let mark = FeedsCore.MARK
+    let text = "# T\n- [ ] **A** — one\n- [ ] **B** — two\n"
+    let out = FeedsCore.markGiven(text, 3, "B", "10:00").text
+    #expect(out == "# T\n- [ ] **A** — one\n- [ ] **B** — two " + mark + " 10:00\n")
+    let moved = FeedsCore.markGiven("new line\n" + text, 3, "B", "10:01").text ?? ""
+    #expect(moved.components(separatedBy: mark).count - 1 == 1, "one mark")
+    #expect(moved.contains("B** — two " + mark + " 10:01\n"))
+    let again = FeedsCore.markGiven(out, 3, "B", "11:00").text ?? ""
+    #expect(again.contains("B** — two " + mark + " 11:00\n"))
+    #expect(!again.contains("10:00"))
+    #expect(FeedsCore.markGiven(text, 2, "Z", "x").problem == "item not found")
+}
 
-@Test("markGiven: marks the line, finds a moved item, replaces an old mark", .disabled(feedsReason)) func markGiven() {}
+@Test("appendItem: at the end, a newline first when missing") func appendItem() {
+    #expect(FeedsCore.appendItem("# T\n- [ ] **A**", "нова задача").text == "# T\n- [ ] **A**\n- [ ] **нова задача**\n")
+    #expect(FeedsCore.appendItem("", "x").text == "- [ ] **x**\n")
+    #expect(FeedsCore.appendItem("a", "  ").problem == "empty item")
+}
 
-@Test("appendItem: at the end, a newline first when missing", .disabled(feedsReason)) func appendItem() {}
-
-@Test("gitStatusOf / numstatOf / tokens / pathOf / repoRootOf / chunks", .disabled(feedsReason)) func gitStatusOf() {}
+@Test("gitStatusOf / numstatOf / tokens / pathOf / repoRootOf / chunks") func gitStatusOf() {
+    let s = FeedsCore.gitStatusOf("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n" +
+        "1 .M N... 100644 100644 100644 a b f.lua\n? new.txt\n")
+    #expect(s.branch == "main"); #expect(s.ahead == 2); #expect(s.behind == 1); #expect(s.dirty == 2); #expect(s.upstream == "origin/main")
+    let files = FeedsCore.numstatOf("3\t1\ta.lua\n10\t0\tb.cpp\n-\t-\timg.png\n", "n.txt\n")
+    #expect(files.first?.path == "b.cpp"); #expect(files.count == 4); #expect((files.last?.add ?? 1) + (files.last?.del ?? 1) == 0)
+    #expect(FeedsCore.tokens(357493) == "357k"); #expect(FeedsCore.tokens(1000000) == "1M"); #expect(FeedsCore.tokens(1500000) == "1.5M")
+    #expect(FeedsCore.pathOf("uuid::/Users/x/repo") == "/Users/x/repo"); #expect(FeedsCore.pathOf("nope") == nil)
+    #expect(FeedsCore.repoRootOf("/Users/x/repo/.git\n") == "/Users/x/repo")
+    let c = FeedsCore.chunks("Один два три. Чотири п'ять шість сім вісім.", 14)
+    #expect(c.first == "Один два три."); #expect(c.count >= 2)
+    #expect(FeedsCore.duration(47, true) == "47 хв"); #expect(FeedsCore.duration(125, false) == "2 h 05")
+}
 
 // MARK: - Signed knob requests (.work/plans/knob-device-key.md)
 

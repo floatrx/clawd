@@ -8,6 +8,7 @@ struct ClawdApp: App {
     init() {
         AgentTool.runIfAsked()
         BridgeGetTool.runIfAsked()
+        FeedsGetTool.runIfAsked()
         Snapshot.runIfAsked()
         CommandLineTool.runIfAsked()
         Lifecycle.begin()

@@ -162,7 +162,8 @@ struct LuaProxy: HTTPResponder {
             let reply = await SwiftRoutes.handle(method: request.method.rawValue, path: path, target: request.uri.string,
                                                  query: Dictionary(request.uri.queryParameters.map { (String($0.key), String($0.value)) },
                                                                    uniquingKeysWith: { first, _ in first }),
-                                                 headers: headers, body: Data(buffer: body), peer: peer)
+                                                 headers: headers, body: Data(buffer: body), peer: peer,
+                                                 local: port == BridgeFront.luaLocalPort)
             var fields = HTTPFields()
             for (name, value) in reply.headers { if let n = HTTPField.Name(name) { fields.append(HTTPField(name: n, value: value)) } }
             return Response(status: .init(code: reply.status), headers: fields, body: .init(byteBuffer: ByteBuffer(bytes: reply.body)))

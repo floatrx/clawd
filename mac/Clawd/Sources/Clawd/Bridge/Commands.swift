@@ -12,8 +12,7 @@ import NIOCore
 actor CommandCenter {
     static let shared = CommandCenter()
     static let swiftCommands: Set<String> = ["say", "answer", "go", "enter", "mac", "turn", "tab", "next", "send", "jog",
-                                             "focus", "stay_awake", "pr"]
-    // meeting, wifi_add and app stay with Lua until step 7: they act on its meetings list, Wi-Fi helper and feeds.
+                                             "focus", "stay_awake", "pr", "meeting", "wifi_add", "app"]
     /// Commands that post key / scroll / media events: Swift runs them only once Clawd has Accessibility (else Lua does).
     static let keyCommands: Set<String> = ["turn", "tab", "next", "send", "jog"]
     static let detailTTL = 3.0
@@ -79,6 +78,13 @@ actor CommandCenter {
             return Self.ack(cmd, nil, on ? "the Mac stays awake" : "the Mac may sleep")
         case "pr":
             return Self.ack(cmd, await Self.pr(message))
+        case "app":
+            return Self.ack(cmd, await FeedsCenter.shared.command(message))
+        case "meeting":
+            return Self.ack(cmd, await LocalRoutes.shared.meetingCommand(message))
+        case "wifi_add":
+            let problem = await LocalRoutes.shared.wifiAdd()
+            return Self.ack(cmd, problem, problem == nil ? "asking on the Mac" : nil)
         default:
             return nil
         }
