@@ -5,6 +5,7 @@
 // A question with several questions or multi-select is answered a step at a time (user, 2026-11-14: «вибрати
 // запропоновані в Orca варіанти … безпосередньо через шайбу»): ticks per question, Next, then one Answer.
 #include "deck.h"
+#include "motion.h"
 #include <set>
 
 static lv_obj_t *page, *title, *meta, *state, *body, *message;
@@ -26,6 +27,7 @@ static uint32_t seen_version = 0;
 static String signature;           // what the rows were built from: rebuild only when it changes
 static std::set<String> ticked;    // ticked variants, by text: survive a refresh of the same list
 static int focus = -1;             // -1: the message
+static lv_obj_t *pressed = nullptr;  // the row shrunk under the finger
 static bool loaded = false;
 static int step = 0;                         // the question on screen, in a group
 static std::vector<std::set<String>> picks;  // per question: the option ids picked
@@ -295,9 +297,35 @@ void agent_page_turn(int step)
   }
   int next = focus + step;
   if (next < -1 || next >= (int)rows.size()) return;
+  int was = focus;
   focus = next;
   haptic_tick();
   paint();
+  // The ring arrives with a small glide from the side the crown came (the scroll itself is animated by LVGL).
+  if (focus >= 0 && focus != was) list_glide(&rows[focus], 1, step > 0 ? 8 : -8);
+}
+
+// A finger on a row: the row a tap would act on gives under it and springs back on release (motion.h).
+void agent_page_press(bool down)
+{
+  if (!down) {
+    for (lv_obj_t *row : rows)
+      if (row == pressed) press_scale(row, false);  // a refresh may have rebuilt the rows meanwhile
+    pressed = nullptr;
+    return;
+  }
+  lv_indev_t *indev = lv_indev_get_act();
+  if (!indev) return;
+  lv_point_t p;
+  lv_indev_get_point(indev, &p);
+  for (lv_obj_t *row : rows) {
+    lv_area_t r;
+    lv_obj_get_coords(row, &r);
+    if (p.x >= r.x1 && p.x <= r.x2 && p.y >= r.y1 && p.y <= r.y2) {
+      press_scale(pressed = row, true);
+      return;
+    }
+  }
 }
 
 void agent_page_tap()

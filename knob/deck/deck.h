@@ -289,6 +289,7 @@ void agent_page_close();
 bool agent_page_is_open();
 void agent_page_turn(int step);
 void agent_page_tap();
+void agent_page_press(bool down);  // a finger down / up: the row under it gives (motion.h press_scale)
 void agent_page_tick();  // new detail, timers
 String agent_page_debug();
 

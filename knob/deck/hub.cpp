@@ -544,11 +544,13 @@ static void on_pressed(lv_event_t *)
     pressed_obj = settings.hub_grid ? grid_icon(hit >= 0 ? hit : focus) : rows[SLOTS / 2];
     press_scale(pressed_obj, true);
   }
+  if (current == &app_deck && agent_page_is_open() && !cc_is_open()) agent_page_press(true);
 }
 static void on_released(lv_event_t *)
 {
   pressed = false;
   if (pressed_obj) press_scale(pressed_obj, false), pressed_obj = nullptr;
+  agent_page_press(false);
 }
 
 static void fade_row(void *row, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)row, v, 0); }
