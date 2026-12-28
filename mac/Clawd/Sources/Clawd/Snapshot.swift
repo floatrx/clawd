@@ -5,6 +5,9 @@ import SwiftUI
 /// clicking the menu bar or opening a window over the user's work (the CLAUDE.md rule: verify layouts on a real shot).
 @MainActor
 enum Snapshot {
+    /// A snapshot run renders and exits; it must not send alerts (the running hub owns them).
+    static let active = CommandLine.arguments.contains("--snapshot")
+
     static func runIfAsked() {
         let args = CommandLine.arguments
         guard let flag = args.firstIndex(of: "--snapshot"), args.indices.contains(flag + 1) else { return }
@@ -21,6 +24,8 @@ enum Snapshot {
                    to: dir.appendingPathComponent("menu-\(suffix).png"))
             render(DashboardView(), size: NSSize(width: 760, height: 520), appearance: appearance,
                    to: dir.appendingPathComponent("dashboard-\(suffix).png"))
+            render(PuckStates(), size: NSSize(width: 300, height: 44), appearance: appearance,
+                   to: dir.appendingPathComponent("puck-\(suffix).png"))
         }
         exit(0)
     }
@@ -43,5 +48,20 @@ enum Snapshot {
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         print("snapshot \(url.path)")
+    }
+}
+
+/// The menu bar icon in each state, side by side (snapshots only).
+private struct PuckStates: View {
+    var body: some View {
+        HStack(spacing: 18) {
+            ForEach([Health.Level.unknown, .ok, .warning, .failed], id: \.self) { level in
+                HStack(spacing: 2) {
+                    Image(nsImage: MenuBarLabel.puck(level))
+                    if level == .failed { Text("1") }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
     }
 }

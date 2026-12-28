@@ -7,6 +7,7 @@ import SwiftUI
 struct ClawdApp: App {
     init() {
         Snapshot.runIfAsked()
+        Alerts.shared.start()
         Monitor.shared.start()
     }
 
@@ -14,8 +15,7 @@ struct ClawdApp: App {
         MenuBarExtra {
             MenuView()
         } label: {
-            Image(systemName: "hockey.puck.fill")
-                .accessibilityLabel("Clawd")
+            MenuBarLabel()
         }
         .menuBarExtraStyle(.window)
 

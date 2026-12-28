@@ -18,6 +18,9 @@ final class Monitor {
     /// The worst level across services — what the menu bar icon will show (phase 3).
     var worst: Health.Level { health.values.map(\.level).max() ?? .unknown }
 
+    /// Services red right now, for the menu bar badge.
+    var failedCount: Int { health.values.filter { $0.level == .failed }.count }
+
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
@@ -40,6 +43,7 @@ final class Monitor {
         }
         if results != health { health = results }
         if knob != self.knob { self.knob = knob }
+        if !Snapshot.active { Alerts.shared.update(results) }
         checkedAt = Date()
     }
 }
