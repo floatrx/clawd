@@ -391,7 +391,7 @@ void wifi_remote_tick();                            // LVGL task
 void wifi_tls_test(const String &base);             // tests: one signed HTTPS request, RAM sampled (T tls)
 void ble_release();                                 // OTA: BLE gone until reboot, its RAM to Wi-Fi
 bool ota_wanted();                                  // the Wi-Fi task: join and download
-void ota_download(const String &base_url);          // the Wi-Fi task, once joined
+void ota_download(const std::vector<String> &urls); // the Wi-Fi task, once joined: tries each bridge URL in turn
 String ota_take_result();                           // the link task: "L ota failed: …", once
 void ota_tick(uint32_t now);                        // LVGL task: progress screen; marks a new build valid
 void ota_create();

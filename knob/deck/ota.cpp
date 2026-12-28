@@ -28,7 +28,7 @@ static volatile bool ble_freed = false;
 static uint32_t restart_at = 0;  // a failed OTA after BLE was released: restart to get it back
 // A failure's line survives that restart in RTC memory and goes to the Mac after the boot.
 RTC_NOINIT_ATTR static uint32_t rtc_ota_magic;
-RTC_NOINIT_ATTR static char rtc_ota_note[120];
+RTC_NOINIT_ATTR static char rtc_ota_note[200];  // room for the Wi-Fi state (network, dBm, ip)
 #define OTA_NOTE_MAGIC 0x4F544131
 bool ota_wanted() { return wanted && ble_freed; }
 
@@ -80,19 +80,25 @@ static size_t written = 0;
 #define WRITE_STEP (16 * 1024)
 
 // The Wi-Fi task, once joined (~30 s for 2 MB). Blocks that task while it runs.
-void ota_download(const String &base_url)
+void ota_download(const std::vector<String> &urls)
 {
   HTTPClient http;
-  http.useHTTP10(true);
-  http.setTimeout(15000);
-  http.begin(base_url + "/api/firmware");
-  String nonce;  // signed like every request (device_key.cpp); the image itself is checked by the md5 from the BLE offer
-  device_sign(http, "GET", "/api/firmware", "", nonce);
-  int code = http.GET();
-  if (code != 200) {
+  int code = 0;
+  String codes;  // one code per address tried, for the failure line
+  for (const String &base_url : urls) {
+    http.useHTTP10(true);
+    http.setTimeout(15000);
+    http.begin(base_url + "/api/firmware");
+    String nonce;  // signed like every request (device_key.cpp); the image itself is checked by the md5 from the BLE offer
+    device_sign(http, "GET", "/api/firmware", "", nonce);
+    code = http.GET();
+    if (code == 200) break;
     http.end();
-    return finish("L ota failed: bridge HTTP " + String(code));
+    codes += (codes.length() ? "," : "") + String(code);
   }
+  if (code != 200)
+    return finish("L ota failed: bridge HTTP " + codes + " at " + String((int)urls.size()) + " address" + (urls.size() == 1 ? "" : "es") +
+                  " · " + wifi_join_state());
   int size = http.getSize();
   if (size != (int)offer_size) {
     http.end();

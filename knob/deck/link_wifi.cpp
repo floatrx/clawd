@@ -246,11 +246,17 @@ static String wifi_problem()
 }
 
 // For the OTA's failure line: joined (then the bridge did not answer) or the stack's last disconnect reason. No SSID.
+static int air_count = 0, known_count = 0, picked_rssi = -1000;  // the last pick_network() scan, for wifi_join_state()
+
 String wifi_join_state()
 {
-  if (WiFi.status() == WL_CONNECTED) return "joined, the bridge did not answer";
-  if (!wifi_reason) return "no join yet";
-  if (wifi_reason == WIFI_REASON_NO_AP_FOUND) return "network not found on 2.4 GHz";
+  String air = " (" + String(air_count) + " on the air, " + String(known_count) + " known" +
+               (picked_rssi > -1000 ? ", best " + String(picked_rssi) + " dBm" : ", none in reach") + ")";
+  if (WiFi.status() == WL_CONNECTED)
+    return "joined " + ssid + " at " + String(WiFi.RSSI()) + " dBm, ch " + String(WiFi.channel()) + ", ip " + WiFi.localIP().toString() +
+           ", the bridge did not answer";
+  if (!wifi_reason) return "no join yet" + air;
+  if (wifi_reason == WIFI_REASON_NO_AP_FOUND) return "network not found on 2.4 GHz" + air;
   return "reason " + String(wifi_reason) + (wifi_reason == WIFI_REASON_AUTH_FAIL || wifi_reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
                                                     wifi_reason == WIFI_REASON_HANDSHAKE_TIMEOUT ? " (password?)" : "");
 }
@@ -279,6 +285,7 @@ static void pick_network()
     }
   }
   WiFi.scanDelete();
+  air_count = max(0, n), known_count = known.size(), picked_rssi = best_rssi;
   Serial.printf("wifi: %d on the air, %d known, joining %s (%d dBm)\n", n, (int)known.size(), ssid.c_str(), best_rssi);
 }
 
@@ -644,7 +651,11 @@ static void wifi_task(void *)
       continue;
     }
     if (ota_wanted()) {
-      ota_download(bridge_urls.empty() ? String(BRIDGE_URL) : bridge_urls[url_at % bridge_urls.size()]);
+      // Every address the Mac has here, the last good one first: one stale address must not fail the whole update.
+      std::vector<String> urls;
+      for (size_t k = 0; k < bridge_urls.size(); k++) urls.push_back(bridge_urls[(url_at + k) % bridge_urls.size()]);
+      if (urls.empty()) urls.push_back(String(BRIDGE_URL));
+      ota_download(urls);
       continue;  // a failed download comes back here with the offer cleared: the fallback rules again
     }
     if (remote_on && voice_state == VOICE_READY) {
