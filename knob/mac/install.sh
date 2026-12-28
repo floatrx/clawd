@@ -12,6 +12,13 @@ APP="$HOME/Applications/KnobRelay.app"
 LABEL=com.floatrx.knob-relay
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$HOME/Library/Logs/knob-relay.log"
+# Since 2026-12-28 the Clawd hub runs the relay (mac/Clawd/build.sh). An agent next to it would be a second relay on
+# the same knob: refuse, and point at the hub's own commands. `Clawd --cmd release relay` hands it back to launchd.
+if grep -q '"relay"' "$HOME/.config/orca-deck/hub-owned.json" 2>/dev/null; then
+  echo "the Clawd hub runs the relay: rebuild with mac/Clawd/build.sh --install, restart with" >&2
+  echo "  ~/Applications/Clawd.app/Contents/MacOS/Clawd --cmd restart relay   (or --cmd release relay to go back)" >&2
+  exit 1
+fi
 
 mkdir -p "$APP/Contents/MacOS"
 cp "$HERE/Info.plist" "$APP/Contents/Info.plist"

@@ -7,8 +7,8 @@ enum CommandLineTool {
         let args = CommandLine.arguments
         guard let flag = args.firstIndex(of: "--cmd") else { return }
         let rest = Array(args.dropFirst(flag + 1))
-        guard rest.count >= 2, ["pause", "resume", "restart"].contains(rest[0]) else {
-            print("usage: Clawd --cmd pause|resume|restart <\(Catalogue.services.map(\.id).joined(separator: "|"))|all> [minutes]")
+        guard rest.count >= 2, ["pause", "resume", "restart", "adopt", "release"].contains(rest[0]) else {
+            print("usage: Clawd --cmd pause|resume|restart|adopt|release <\(Catalogue.services.map(\.id).joined(separator: "|"))|all> [minutes]")
             exit(2)
         }
         let command = Pauses.Command(verb: rest[0], target: rest[1], minutes: rest.count > 2 ? Double(rest[2]) : nil)

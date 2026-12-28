@@ -8,6 +8,7 @@ struct ClawdApp: App {
     init() {
         Snapshot.runIfAsked()
         CommandLineTool.runIfAsked()
+        Lifecycle.begin()
         Alerts.shared.start()
         Monitor.shared.start()
     }

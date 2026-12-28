@@ -6,13 +6,17 @@ enum Probes {
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     private static let config = home.appendingPathComponent(".config/orca-deck")
 
-    static func check(_ service: ServiceInfo, knob: KnobStatus?, pause: Pauses.Entry?) async -> Health {
+    /// A child of the hub (phase 5): its state and last exit, read on the main actor before the probes run.
+    struct Child: Sendable { var state: Supervisor.State; var lastExit: Int32? }
+
+    static func check(_ service: ServiceInfo, knob: KnobStatus?, pause: Pauses.Entry?, child: Child? = nil) async -> Health {
         if let pause { return paused(pause) }
+        if let child, service.id != "renew", let failure = childFailure(child) { return failure }
         switch service.id {
-        case "relay": return await relay(service, knob: knob)
+        case "relay": return await relay(service, knob: knob, child: child)
         case "bridge": return await bridge()
-        case "tunnel": return await tunnel(service)
-        case "renew": return await renew(service)
+        case "tunnel": return await tunnel(service, child: child)
+        case "renew": return await renew(service, child: child)
         case "calendar": return helper("Clawd Calendar.app", build: "bridge/calendar/build.sh")
         case "wifi": return helper("Clawd Wi-Fi.app", build: "bridge/wifi/build.sh")
         default: return .unknown
@@ -30,6 +34,28 @@ enum Probes {
         }
         if entry.reason == .battery { summary += " · Мак на батареї" }
         return Health(level: .paused, summary: summary)
+    }
+
+    /// nil while the child runs; otherwise why it does not.
+    private static func childFailure(_ child: Child) -> Health? {
+        let facts = childFacts(child)
+        switch child.state {
+        case .running, .waiting: return nil
+        case .stopped: return Health(level: .failed, summary: "не запущений", facts: facts)
+        case .restarting(_, let exit): return Health(level: .warning, summary: "перезапускається · вийшов з кодом \(exit)", facts: facts)
+        case .flapping(let exit): return Health(level: .failed, summary: "рестарти по колу · вихід \(exit) · перезапусти вручну", facts: facts)
+        }
+    }
+
+    private static func childFacts(_ child: Child) -> [(String, String)] {
+        var facts: [(String, String)] = [("Запущений", "хабом (дочірній процес)")]
+        switch child.state {
+        case .running(let pid, let since): facts += [("PID", "\(pid)"), ("Працює з", Format.date(since.timeIntervalSince1970))]
+        case .waiting(let until): facts.append(("Наступний запуск", Format.date(until.timeIntervalSince1970)))
+        default: break
+        }
+        if let exit = child.lastExit { facts.append(("Останній вихід", "\(exit)")) }
+        return facts
     }
 
     // MARK: launchd
@@ -61,12 +87,17 @@ enum Probes {
 
     // MARK: services
 
-    private static func relay(_ service: ServiceInfo, knob: KnobStatus?) async -> Health {
-        let job = await job(service.label ?? "")
-        var facts = jobFacts(service, job)
-        guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
-        guard job.running else {
-            return Health(level: .failed, summary: "не запущений" + (job.lastExit.map { " · вихід \($0)" } ?? ""), facts: facts)
+    private static func relay(_ service: ServiceInfo, knob: KnobStatus?, child: Child?) async -> Health {
+        var facts: [(String, String)]
+        if let child {
+            facts = childFacts(child)
+        } else {
+            let job = await job(service.label ?? "")
+            facts = jobFacts(service, job)
+            guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
+            guard job.running else {
+                return Health(level: .failed, summary: "не запущений" + (job.lastExit.map { " · вихід \($0)" } ?? ""), facts: facts)
+            }
         }
         guard let knob, let silence = knob.silence else {
             return Health(level: .warning, summary: "працює · шайба ще нічого не надіслала", facts: facts)
@@ -109,11 +140,16 @@ enum Probes {
         return (state["worktrees"] as? [Any])?.count ?? 0
     }
 
-    private static func tunnel(_ service: ServiceInfo) async -> Health {
-        let job = await job(service.label ?? "")
-        let facts = jobFacts(service, job)
-        guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
-        guard job.running else { return Health(level: .failed, summary: "не запущений", facts: facts) }
+    private static func tunnel(_ service: ServiceInfo, child: Child?) async -> Health {
+        let facts: [(String, String)]
+        if let child {
+            facts = childFacts(child)
+        } else {
+            let job = await job(service.label ?? "")
+            facts = jobFacts(service, job)
+            guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
+            guard job.running else { return Health(level: .failed, summary: "не запущений", facts: facts) }
+        }
         // cloudflared keeps a few connections; the last word in its log says whether one is up.
         let tail = Shell.tail(service.log, bytes: 64_000)
         let up = tail.range(of: "Registered tunnel connection", options: .backwards)?.lowerBound
@@ -124,10 +160,16 @@ enum Probes {
         return Health(level: .warning, summary: "працює, але останнє з'єднання обірвалось", facts: facts)
     }
 
-    private static func renew(_ service: ServiceInfo) async -> Health {
-        let job = await job(service.label ?? "")
-        var facts = jobFacts(service, job)
-        guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
+    private static func renew(_ service: ServiceInfo, child: Child?) async -> Health {
+        var facts: [(String, String)]
+        if let child {
+            facts = childFacts(child)
+            if case .flapping = child.state { return Health(level: .failed, summary: "не запускається", facts: facts) }
+        } else {
+            let job = await job(service.label ?? "")
+            facts = jobFacts(service, job)
+            guard job.loaded else { return Health(level: .failed, summary: "LaunchAgent не завантажений", facts: facts) }
+        }
         let raw = (try? String(contentsOf: config.appendingPathComponent("apex-signed-until"), encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let until = ISO8601DateFormatter().date(from: raw) else {

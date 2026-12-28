@@ -47,6 +47,8 @@ final class Pauses {
         .appendingPathComponent(".config/orca-deck/hub.json")
 
     private(set) var paused: [String: Entry] = [:]
+    /// The user resumed by hand while on battery: do not pause again until the Mac has been on power.
+    private var batteryDismissed = false
     var pauseOnBattery = false { didSet { if pauseOnBattery != oldValue { save() } } }
 
     private init() {
@@ -70,8 +72,9 @@ final class Pauses {
         await Control.stop(service)
     }
 
-    func resume(_ service: ServiceInfo) async {
-        guard paused.removeValue(forKey: service.id) != nil else { return }
+    func resume(_ service: ServiceInfo, automatic: Bool = false) async {
+        guard let entry = paused.removeValue(forKey: service.id) else { return }
+        if entry.reason == .battery && !automatic { batteryDismissed = true }
         save()
         await Control.start(service)
     }
@@ -103,15 +106,18 @@ final class Pauses {
         await runCommand()
         for (id, entry) in paused {
             if let until = entry.until, until <= Date(), let service = Catalogue.services.first(where: { $0.id == id }) {
-                await resume(service)
+                await resume(service, automatic: true)
             }
         }
         let onBattery = Power.onBattery
+        if !onBattery { batteryDismissed = false }
         let batteryPaused = paused.values.contains { $0.reason == .battery }
-        if pauseOnBattery && onBattery && !batteryPaused && !allPaused {
+        if pauseOnBattery && onBattery && !batteryPaused && !allPaused && !batteryDismissed {
             await pauseAll(until: nil, reason: .battery)
         } else if batteryPaused && (!onBattery || !pauseOnBattery) {
-            await resumeAll(reason: .battery)
+            for service in Self.pausable where paused[service.id]?.reason == .battery {
+                await resume(service, automatic: true)
+            }
         }
         for service in Self.pausable where paused[service.id] != nil {
             if await Control.isRunning(service) { await Control.stop(service) }
@@ -138,6 +144,15 @@ final class Pauses {
         case ("pause", _): if let service, service.kind != .onDemand { await pause(service, until: until) }
         case ("resume", _): if let service { await resume(service) }
         case ("restart", _): if let service { await restart(service) }
+        case ("adopt", _), ("release", _):
+            guard let service else { break }
+            do {
+                if command.verb == "adopt" { try await Supervisor.shared.adopt(service) }
+                else { try await Supervisor.shared.release(service) }
+                FileHandle.standardError.write("\(command.verb) \(service.id): done\n".data(using: .utf8)!)
+            } catch {
+                FileHandle.standardError.write("\(command.verb) \(service.id) failed: \(error)\n".data(using: .utf8)!)
+            }
         default: break
         }
     }
@@ -159,6 +174,7 @@ enum Power {
 }
 
 /// Start / stop / restart for each service by how it runs today. Exact labels and paths only — never by pattern.
+@MainActor
 enum Control {
     private static let uid = getuid()
     private static let hs = "/opt/homebrew/bin/hs"
@@ -166,7 +182,9 @@ enum Control {
         .appendingPathComponent("Projects/Floatrx/clawd/bridge/bridge.lua").path
 
     static func stop(_ service: ServiceInfo) async {
-        if let label = service.label {
+        if Supervisor.shared.owns(service.id) {
+            Supervisor.shared.stop(service.id, wait: true)
+        } else if let label = service.label {
             _ = await Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"], timeout: 15)
         } else if service.id == "bridge" {
             _ = await hammerspoon("pcall(function() orcaDeck.stop() end); deckBridge.stop(); return 'stopped'")
@@ -174,7 +192,9 @@ enum Control {
     }
 
     static func start(_ service: ServiceInfo) async {
-        if let label = service.label {
+        if Supervisor.shared.owns(service.id) {
+            Supervisor.shared.launch(service.id)
+        } else if let label = service.label {
             let plist = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/LaunchAgents/\(label).plist").path
             _ = await Shell.run("/bin/launchctl", ["bootstrap", "gui/\(uid)", plist], timeout: 15)
@@ -184,7 +204,9 @@ enum Control {
     }
 
     static func restart(_ service: ServiceInfo) async {
-        if let label = service.label {
+        if Supervisor.shared.owns(service.id) {
+            Supervisor.shared.restart(service.id)
+        } else if let label = service.label {
             _ = await Shell.run("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"], timeout: 15)
         } else if service.id == "bridge" {
             // The safe reload (CLAUDE.md § Bridge): the spike bridge first, or bridge.lua refuses to load.
@@ -193,6 +215,12 @@ enum Control {
     }
 
     static func isRunning(_ service: ServiceInfo) async -> Bool {
+        if Supervisor.shared.owns(service.id) {
+            switch Supervisor.shared.state(service.id) {
+            case .stopped, .flapping: return false
+            default: return true
+            }
+        }
         if let label = service.label {
             let job = await Probes.job(label)
             // renew is a timer job: loaded is what matters (it is "running" only for its few seconds).

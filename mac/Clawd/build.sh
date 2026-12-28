@@ -14,12 +14,16 @@ cd "$HERE"
 swift build -c release --quiet
 BIN="$(swift build -c release --show-bin-path)/Clawd"
 
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
 cp Info.plist "$APP/Contents/Info.plist"
 cp "$BIN" "$APP/Contents/MacOS/Clawd"
+# The relay's BLE side (knob/mac/KnobRelay.swift) runs as the hub's child from Contents/Helpers, so Bluetooth is
+# granted to Clawd.app (phase 5); a helper is signed before the bundle that contains it.
+swiftc -O -o "$APP/Contents/Helpers/KnobRelay" "$HERE/../../knob/mac/KnobRelay.swift"
 # The Apple Development identity keeps TCC grants across rebuilds (an ad-hoc signature changes every build — the
 # calendar helper lost its grant that way, 2026-12-24). Looked up here, never written into the repo.
 IDENTITY=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')
+codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Helpers/KnobRelay"
 codesign --force --sign "${IDENTITY:--}" "$APP"
 echo "built $APP"
 

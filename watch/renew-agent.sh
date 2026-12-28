@@ -12,6 +12,11 @@ LABEL=com.floatrx.apex-renew
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 SCRIPT=$(cd "$(dirname "$0")" && pwd)/renew-apex-watch-signing.sh
 DOMAIN=gui/$(id -u)
+# Since 2026-12-28 the Clawd hub runs the renewal every 30 min (mac/Clawd); an agent next to it would run it twice.
+if [[ ${1:-status} == install ]] && grep -q '"renew"' "$HOME/.config/orca-deck/hub-owned.json" 2>/dev/null; then
+  print -u2 "the Clawd hub runs the renewal: Clawd --cmd restart renew runs it now (--cmd release renew goes back)"
+  exit 1
+fi
 
 case ${1:-status} in
   install)

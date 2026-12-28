@@ -68,7 +68,7 @@ private struct ServiceDetail: View {
             }
             Section {
                 LabeledContent("Що робить", value: service.role)
-                LabeledContent("Як запущений", value: service.kind.rawValue)
+                LabeledContent("Як запущений", value: Supervisor.shared.owns(service.id) ? "хабом" : service.kind.rawValue)
                 if let log = service.log {
                     LabeledContent("Лог") {
                         Text(log.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")).textSelection(.enabled)

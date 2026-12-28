@@ -35,10 +35,15 @@ final class Monitor {
         if !Snapshot.active { await Pauses.shared.tick() }
         let knob = KnobStatus.load()
         let pauses = Pauses.shared.paused
+        let supervisor = Supervisor.shared
+        var children: [String: Probes.Child] = [:]
+        for service in Catalogue.services where supervisor.owns(service.id) {
+            children[service.id] = Probes.Child(state: supervisor.state(service.id), lastExit: supervisor.lastExit[service.id])
+        }
         let results = await withTaskGroup(of: (String, Health).self) { group in
             for service in Catalogue.services {
-                let pause = pauses[service.id]
-                group.addTask { (service.id, await Probes.check(service, knob: knob, pause: pause)) }
+                let pause = pauses[service.id], child = children[service.id]
+                group.addTask { (service.id, await Probes.check(service, knob: knob, pause: pause, child: child)) }
             }
             var out: [String: Health] = [:]
             for await (id, health) in group { out[id] = health }

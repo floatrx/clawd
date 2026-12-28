@@ -54,18 +54,29 @@ if [ "${1:-}" = ota ]; then
   exit 1
 fi
 if [ "${1:-}" = upload ]; then
-  # The relay agent holds the serial port: take it down for the upload, bring it back after.
+  # The relay holds the serial port: take it down for the upload, bring it back after. Since 2026-12-28 the Clawd hub
+  # runs it (mac/Clawd, ~/.config/orca-deck/hub-owned.json); a pause through the hub keeps it from restarting the relay.
+  CLAWD="$HOME/Applications/Clawd.app/Contents/MacOS/Clawd"
+  HUB_OWNS=no
+  [ -x "$CLAWD" ] && grep -q '"relay"' "$HOME/.config/orca-deck/hub-owned.json" 2>/dev/null && HUB_OWNS=yes
   AGENT="gui/$(id -u)/com.floatrx.knob-relay"
   PLIST="$HOME/Library/LaunchAgents/com.floatrx.knob-relay.plist"
-  LOADED=$(launchctl print "$AGENT" >/dev/null 2>&1 && echo yes || echo no)
-  [ "$LOADED" = yes ] && launchctl bootout "$AGENT" && sleep 1
+  if [ "$HUB_OWNS" = yes ]; then
+    "$CLAWD" --cmd pause relay 10 >/dev/null  # 10 min at most, should this script die before the resume
+    sleep 7  # the hub takes a command on its 5 s tick
+  else
+    LOADED=$(launchctl print "$AGENT" >/dev/null 2>&1 && echo yes || echo no)
+    [ "$LOADED" = yes ] && launchctl bootout "$AGENT" && sleep 1
+  fi
   PORT="${2:-$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)}"
   # A failed upload must still bring the relay back (2026-11-14: set -e left it booted out and the BLE link down).
   STATUS=0
   arduino-cli upload -p "$PORT" --fqbn "$FQBN" --input-dir "$BUILD" 2>&1 | tr '\r' '\n' | grep -E 'Hard resetting|rror' | tail -1 || STATUS=1
   # Always bring the relay back when it is installed, not only when it was up before: one failed bootstrap
   # (2026-11-15 22:09) otherwise left every later build seeing "not loaded" and the BLE link stayed down overnight.
-  if [ -f "$PLIST" ]; then
+  if [ "$HUB_OWNS" = yes ]; then
+    "$CLAWD" --cmd resume relay >/dev/null
+  elif [ -f "$PLIST" ]; then
     for _ in 1 2 3; do
       launchctl print "$AGENT" >/dev/null 2>&1 && break
       launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || sleep 1

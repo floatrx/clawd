@@ -10,4 +10,5 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Clawd connects your knob to the Mac over Bluetooth (its relay runs inside the hub).</string>
 </dict></plist>
