@@ -144,6 +144,9 @@ final class Pauses {
         case ("pause", _): if let service, service.kind != .onDemand { await pause(service, until: until) }
         case ("resume", _): if let service { await resume(service) }
         case ("restart", _): if let service { await restart(service) }
+        case ("renew-now", _): Supervisor.shared.runNow("renew", extra: ["--force"])
+        case ("front", "on"): await BridgeFront.shared.turnOn()
+        case ("front", "off"): await BridgeFront.shared.turnOff()
         case ("adopt", _), ("release", _):
             guard let service else { break }
             do {

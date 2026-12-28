@@ -29,7 +29,11 @@ struct ServiceActions: View {
                         Button(duration.title) { act { await pauses.pause(service, until: duration.until) } }
                     }
                 }
-                Button("Перезапустити") { act { await pauses.restart(service) } }
+                if service.id == "renew" {
+                    Button("Продовжити підпис і поставити на годинник") { act { Supervisor.shared.runNow("renew", extra: ["--force"]) } }
+                } else {
+                    Button("Перезапустити") { act { await pauses.restart(service) } }
+                }
             } label: {
                 Image(systemName: "pause.fill")
             }
@@ -70,6 +74,28 @@ struct PauseAllControls: View {
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
+        }
+    }
+}
+
+/// The Apex row's main action: renew the watch signature and install the app now (`renew-apex-watch-signing.sh
+/// --force`). The watch must be awake and unlocked; the script retries while it sleeps. Progress is in the log tab.
+struct RenewNowRow: View {
+    var supervisor = Supervisor.shared
+
+    var body: some View {
+        let busy = supervisor.isBusy("renew")
+        HStack {
+            Button {
+                act { supervisor.runNow("renew", extra: ["--force"]) }
+            } label: {
+                Label("Продовжити підпис і поставити на годинник", systemImage: "applewatch")
+            }
+            .disabled(busy || !supervisor.owns("renew"))
+            if busy {
+                ProgressView().controlSize(.small)
+                Text("триває… підніми зап'ястя й розблокуй годинник").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

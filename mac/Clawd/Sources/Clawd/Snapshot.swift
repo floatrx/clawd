@@ -26,6 +26,10 @@ enum Snapshot {
                    to: dir.appendingPathComponent("dashboard-\(suffix).png"))
             render(DashboardView(selection: "relay", tab: .log), size: NSSize(width: 900, height: 520), appearance: appearance,
                    to: dir.appendingPathComponent("log-\(suffix).png"), settle: 2.5)
+            render(DashboardView(selection: "renew"), size: NSSize(width: 900, height: 560), appearance: appearance,
+                   to: dir.appendingPathComponent("renew-\(suffix).png"))
+            render(DashboardView(selection: "bridge"), size: NSSize(width: 900, height: 560), appearance: appearance,
+                   to: dir.appendingPathComponent("bridge-\(suffix).png"))
             render(PuckStates(), size: NSSize(width: 300, height: 44), appearance: appearance,
                    to: dir.appendingPathComponent("puck-\(suffix).png"))
         }

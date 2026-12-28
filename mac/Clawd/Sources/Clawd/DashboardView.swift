@@ -100,6 +100,7 @@ private struct ServiceDetail: View {
             if service.kind != .onDemand {
                 Section {
                     LabeledContent("Керування") { ServiceActions(service: service) }
+                    if service.id == "renew" { RenewNowRow() }
                 }
             }
             Section {

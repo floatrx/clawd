@@ -147,6 +147,9 @@ end
 deckBridge = {
   config = config,
   lan = config.interface == "lan",
+  -- The Clawd hub fronts the remote port (.work/plans/clawd-hub-bridge.md phase 8.1): the hub listens on 7353 and
+  -- proxies here, so this bridge takes 17353 on localhost only and leaves mDNS to the hub. `lan` URLs still say 7353.
+  behindHub = config.behindHub == true,
   worktrees = {},
   payload = nil,
   buckets = nil,
@@ -1194,6 +1197,10 @@ end
 --- (hmac(key, nonce \n sha256(body))), so a knob can tell the real bridge from an mDNS look-alike.
 local function onApi(method, route, query, headers, body, target)
   local from = (headers or {})["X-Remote-Addr"] or "?"
+  -- Behind the hub every request comes from localhost; the hub names the real peer. Trusted only from localhost.
+  if deckBridge.behindHub and (from == "127.0.0.1" or from == "::1") and core.header(headers, "X-Clawd-Peer") then
+    from = core.header(headers, "X-Clawd-Peer")
+  end
   local device, key
   if not core.authorized(headers, deckBridge.config.token) then
     local now = os.time()
@@ -1343,11 +1350,16 @@ local function listen(slot, port, interface, callback, websocket, attempt)
 end
 
 listen("server", PORT, "localhost", onLocalRequest, onMessage)
-listen("remote", REMOTE_PORT, not deckBridge.lan and "localhost" or nil, onRemoteRequest)
+local HUB_REMOTE_PORT = 17353  -- the remote API behind the Clawd hub (localhost only)
+if deckBridge.behindHub then
+  listen("remote", HUB_REMOTE_PORT, "localhost", onRemoteRequest)
+else
+  listen("remote", REMOTE_PORT, not deckBridge.lan and "localhost" or nil, onRemoteRequest)
+end
 
 -- The knob finds the bridge on any network by mDNS (.work/plans/knob-wifi-auto.md § B): `_clawd._tcp` on the
 -- remote port. The record carries no secret; the bearer token still guards /api/*. Only while 7353 is on the LAN.
-if deckBridge.lan then
+if deckBridge.lan and not deckBridge.behindHub then
   local ok, service = pcall(hs.bonjour.service.new, "clawd-bridge", "_clawd._tcp", REMOTE_PORT)
   if ok and service then
     deckBridge.bonjour = service:publish(true, function(_, message, problem)
@@ -1359,4 +1371,5 @@ if deckBridge.lan then
 end
 
 return string.format("orca-deck bridge starting: local http://localhost:%d/, remote API %s:%d", PORT,
-  deckBridge.lan and "all interfaces" or "localhost", REMOTE_PORT)
+  deckBridge.behindHub and "behind the Clawd hub, localhost" or deckBridge.lan and "all interfaces" or "localhost",
+  deckBridge.behindHub and HUB_REMOTE_PORT or REMOTE_PORT)

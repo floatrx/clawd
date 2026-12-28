@@ -104,6 +104,16 @@ final class Supervisor {
         }
     }
 
+    /// One extra run of a timer job now, with extra arguments (renew `--force`: renew the signature and install on the
+    /// watch even when it is not due). Ignored while a run is still going.
+    func runNow(_ id: String, extra: [String] = []) {
+        guard let spec = specs[id], processes[id] == nil else { return }
+        stopping.remove(id)
+        spawn(id, spec, extra: extra)
+    }
+
+    func isBusy(_ id: String) -> Bool { processes[id] != nil }
+
     func restart(_ id: String) {
         exits[id] = []
         if processes[id] != nil {
@@ -116,11 +126,11 @@ final class Supervisor {
 
     // MARK: children
 
-    private func spawn(_ id: String, _ spec: Spec) {
+    private func spawn(_ id: String, _ spec: Spec, extra: [String] = []) {
         guard let program = spec.program.first else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = Array(spec.program.dropFirst())
+        process.arguments = Array(spec.program.dropFirst()) + extra
         var env = ProcessInfo.processInfo.environment
         env.merge(spec.env) { _, new in new }
         process.environment = env

@@ -19,6 +19,7 @@ enum Lifecycle {
             exit(0)
         }
         Supervisor.shared.start(paused: Set(Pauses.shared.paused.keys))
+        BridgeFront.shared.startIfConfigured()
 
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Supervisor.shared.stopAll() }

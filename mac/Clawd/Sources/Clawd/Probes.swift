@@ -112,8 +112,14 @@ enum Probes {
 
     private static func bridge() async -> Health {
         let local = Shell.portOpen(7352), lan = Shell.portOpen(7353)
+        let behindHub = await MainActor.run { BridgeFront.shared.isOn }
         var facts: [(String, String)] = [("7352 (localhost)", local ? "слухає" : "закритий"),
-                                         ("7353 (LAN, тунель)", lan ? "слухає" : "закритий")]
+                                         ("7353 (LAN, тунель)", lan ? (behindHub ? "слухає хаб" : "слухає") : "закритий")]
+        if behindHub {
+            let inner = Shell.portOpen(UInt16(BridgeFront.luaPort))
+            facts.append(("17353 (Lua за хабом)", inner ? "слухає" : "закритий"))
+            if !inner { return Health(level: .failed, summary: "Lua-міст за хабом не слухає 17353", facts: facts) }
+        }
         guard local else {
             return Health(level: .failed, summary: "не відповідає · перезавантаж міст у Hammerspoon", facts: facts)
         }
