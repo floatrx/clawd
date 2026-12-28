@@ -44,6 +44,7 @@ Run: uv run knob/knob-bridge-relay.py [--stdio] [--no-serial]   (stop it before 
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -90,7 +91,12 @@ def log(text):
 ELF_DIR = pathlib.Path.home() / ".config/orca-deck/elf"  # build.sh upload keeps each flashed ELF here, by its sha
 ADDR2LINE = next(iter(sorted(pathlib.Path.home().glob(
     "Library/Arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-addr2line"))), None)
-OFFER = pathlib.Path.home() / ".config/orca-deck/firmware/offer.json"  # build.sh ota: {"size","md5","at"}
+OFFER = pathlib.Path.home() / ".config/orca-deck/firmware/offer.json"  # build.sh ota: {"size","md5","at"[,"via"]}
+FIRMWARE = OFFER.with_name("deck.bin")
+OTA_CHUNK = 4096        # bytes of image per F line (base64 on the wire)
+OTA_WINDOW = 16 * 1024  # the knob acks every window (ota.cpp BLE_WINDOW); the next one goes after the ack
+OTA_ACK_S = 10.0        # no ack by then: resend from the last acked offset
+OTA_RETRIES = 8
 NOTIFY = pathlib.Path(os.environ.get("KNOB_CRASH_NOTIFY", pathlib.Path.home() / ".claude/tg-send.sh"))
 
 
@@ -374,6 +380,9 @@ class Link:
         self.last_full = 0.0
         self.last_extra = {}     # the last M / Y / P / R line sent, by letter (G: by app): each goes again only on change
         self.voice = None        # dictation audio (ADPCM bytes) between V start and V end
+        self.ota_busy = False    # a BLE OTA transfer runs on this link: the poll loop sends it nothing else
+        self.ota_at = -1         # the knob's last `O {"at":N}`
+        self.ota_ack = threading.Event()
 
     def send(self, data):
         with self.lock:
@@ -401,6 +410,13 @@ class Link:
         self.send(encode("X", {"error": error} if error else {"text": text}))
 
     def on_line(self, line):
+        if line.startswith("O "):  # a BLE OTA ack: how many image bytes the knob holds
+            try:
+                self.ota_at = int(json.loads(line[2:])["at"])
+                self.ota_ack.set()
+            except (ValueError, KeyError, TypeError):
+                log(f"{self.name}: garbled ota ack")
+            return
         if line.startswith("V "):
             try:
                 self.on_voice(line[2:])
@@ -445,6 +461,43 @@ class Link:
         if command.get("cmd") == "app":
             FEEDS_DUE.set()
         self.send(encode("A", ack))
+
+    def send_firmware(self, offer):
+        """`build.sh ota --ble` (.work/plans/knob-ble-ota.md): the image itself over this link, in acked windows."""
+        image = FIRMWARE.read_bytes()
+        size, started, at, retries, shown = len(image), time.time(), -1, 0, -1
+        if size != int(offer["size"]) or hashlib.md5(image).hexdigest() != str(offer["md5"]):
+            log("ota: the staged image does not match its offer — not sent")
+            return
+        self.ota_busy = True
+        try:
+            while at < size:
+                self.ota_ack.clear()
+                if at < 0:
+                    self.send(encode("U", {"size": size, "md5": str(offer["md5"]), "via": "ble"}))
+                else:
+                    end = min(size, (at // OTA_WINDOW + 1) * OTA_WINDOW)
+                    for offset in range(at, end, OTA_CHUNK):
+                        piece = image[offset:min(offset + OTA_CHUNK, end)]
+                        self.send(b"F %d " % offset + base64.b64encode(piece) + b"\n")
+                if self.ota_ack.wait(OTA_ACK_S) and self.ota_at > at:
+                    at, retries = self.ota_at, 0
+                    if at * 10 // size != shown:
+                        shown = at * 10 // size
+                        log(f"ota: {at * 100 // size}% over {self.name}")
+                else:
+                    retries += 1
+                    if self.ota_at >= 0:
+                        at = self.ota_at  # the knob said where it is (a nack): go on from there
+                    if retries > OTA_RETRIES:
+                        log(f"ota: ble transfer given up at {max(at, 0)} of {size} bytes")
+                        return
+            spent = time.time() - started
+            log(f"ota: {size} bytes sent over {self.name} in {spent:.0f} s ({size / 1024 / max(spent, 0.1):.1f} KB/s)")
+        finally:
+            self.ota_busy = False
+            self.last_state = None  # everything again after the pause
+            self.last_extra = {}
 
     def tick(self, state_line, extra_lines=()):
         """Called once per poll with the encoded state and the extra lines (M, Y, P, R) there are."""
@@ -678,12 +731,19 @@ def main():
                 offer_sent = OFFER.stat().st_mtime
                 try:
                     offer = json.loads(OFFER.read_text())
-                    line = encode("U", {"size": int(offer["size"]), "md5": str(offer["md5"])})
-                    live[0].send(line)  # one link is enough: the knob downloads over Wi-Fi either way
-                    log(f"ota: offered {offer['size']} bytes over {live[0].name}")
+                    if offer.get("via") == "ble":  # the image goes over this link itself, in its own thread
+                        link = next((x for x in live if x.name == "ble"), live[0])
+                        threading.Thread(target=link.send_firmware, args=(offer,), daemon=True).start()
+                        log(f"ota: sending {offer['size']} bytes over {link.name}")
+                    else:
+                        line = encode("U", {"size": int(offer["size"]), "md5": str(offer["md5"])})
+                        live[0].send(line)  # one link is enough: the knob downloads over Wi-Fi either way
+                        log(f"ota: offered {offer['size']} bytes over {live[0].name}")
                 except Exception as error:
                     log(f"ota: offer failed: {error}")
         for link in list(links):
+            if link.ota_busy:
+                continue
             try:
                 link.tick(state_line, (mac_line, day_line, prompts_line, prs_line, meetings_line, wifi_line, *feeds_lines))
             except Exception as error:  # a write failed: the cable is out

@@ -404,6 +404,8 @@ void handle_line(const String &line, LinkKind via)
     apply_meetings(body);
   } else if (kind == 'G') {
     apply_feed(body);
+  } else if (kind == 'F' && via != LINK_WIFI) {  // an OTA chunk (`build.sh ota --ble`)
+    ota_chunk(body, via);
   } else if (kind == 'U' && via != LINK_WIFI) {  // an OTA offer: rides BLE / USB, the download goes over Wi-Fi
     ota_offer(body, via);
   } else if (kind == 'W' && via != LINK_WIFI) {  // the networks ride only BLE / USB, never the air they configure

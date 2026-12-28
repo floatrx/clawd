@@ -11,9 +11,12 @@
 #include <Update.h>
 #include <esp_ota_ops.h>
 #include "secrets.h"
+#include "mbedtls/base64.h"
 
 #define VALID_AFTER_MS 30000
 #define JOIN_WITHIN_MS 60000  // no Wi-Fi join (or no first byte) by then: give up, BLE back
+#define BLE_WINDOW (16 * 1024)  // BLE transfer: the knob acks every 16 KB; the relay sends the next window after it
+#define BLE_STALL_MS 20000      // no chunk for this long: the BLE transfer is given up (no reboot: BLE never left)
 
 static volatile bool wanted = false;  // an offer is being carried out (the Wi-Fi task downloads, the LVGL task writes)
 static volatile int progress = -1;    // 0–100 while downloading, -1 idle
@@ -32,6 +35,22 @@ RTC_NOINIT_ATTR static char rtc_ota_note[200];  // room for the Wi-Fi state (net
 #define OTA_NOTE_MAGIC 0x4F544131
 bool ota_wanted() { return wanted && ble_freed; }
 
+// The BLE transfer (.work/plans/knob-ble-ota.md, `build.sh ota --ble`): the relay sends the image as `F <offset> <base64>`
+// lines over the link that carried the offer; the knob keeps BLE, fills the PSRAM buffer, acks `O {"at":N}` every
+// BLE_WINDOW, and the LVGL task writes it exactly as after a Wi-Fi download.
+static volatile bool ble_mode = false;
+static LinkKind ble_via = LINK_BLE;
+static volatile uint32_t received = 0, last_chunk_at = 0;
+static uint8_t *image = nullptr;      // PSRAM, offer_size bytes
+static volatile bool image_ready = false;
+
+static void ble_ack()
+{
+  String line = "O {\"at\":" + String((uint32_t)received) + "}";
+  if (ble_via == LINK_BLE) ble_send_line(line);
+  else Serial.println(line);
+}
+
 // The relay's U line (BLE / USB task).
 void ota_offer(const String &body, LinkKind via)
 {
@@ -41,6 +60,28 @@ void ota_offer(const String &body, LinkKind via)
     return;
   }
   if (wanted) return;
+  if (doc["via"] == "ble") {  // the image comes over this very link: no Wi-Fi, no BLE release, no reboot on failure
+    offer_size = doc["size"];
+    offer_md5 = (const char *)doc["md5"];
+    if (image) free(image);
+    image = (uint8_t *)ps_malloc(offer_size);
+    if (!image) {
+      String why = "L ota failed: no PSRAM for " + String(offer_size) + " bytes";
+      if (via == LINK_BLE) ble_send_line(why);
+      Serial.println(why);
+      return;
+    }
+    result = "";
+    received = 0;
+    last_chunk_at = offered_at = millis();
+    ble_via = via;
+    ble_mode = true;
+    progress = 0;
+    wanted = true;
+    Serial.printf("ota: offer %u bytes over %s, md5 %s\n", offer_size, link_name(via), offer_md5.c_str());
+    ble_ack();  // "send from 0"
+    return;
+  }
   if (wifi_store_list().empty()) {  // the user's choice (2026-12-23): no Wi-Fi → refuse, the update goes over USB
     String why = "L ota refused: no Wi-Fi network stored — update over USB";
     if (via == LINK_BLE) ble_send_line(why);
@@ -63,6 +104,12 @@ static void finish(const String &why)
   Serial.println(why.substring(2));
   progress = -1;
   wanted = false;
+  if (ble_mode) {  // BLE stayed up the whole time: free the buffer and carry on with the old build
+    ble_mode = false;
+    image_ready = false;
+    if (image) free(image), image = nullptr;
+    return;
+  }
   if (!ble_freed) return;
   strncpy(rtc_ota_note, why.c_str(), sizeof(rtc_ota_note) - 1);
   rtc_ota_note[sizeof(rtc_ota_note) - 1] = 0;
@@ -74,8 +121,6 @@ static void finish(const String &why)
 // in PSRAM, asserted in cache_utils.c — the first OTA crashed there (2026-12-23, found by the crash reporter), and an
 // internal-stack download task found no room next to Wi-Fi. So the Wi-Fi task fetches the whole image into PSRAM
 // (progress 0–50), and the LVGL task writes it to the free slot in 16 KB steps (50–100) and restarts.
-static uint8_t *image = nullptr;      // PSRAM, offer_size bytes
-static volatile bool image_ready = false;
 static size_t written = 0;
 #define WRITE_STEP (16 * 1024)
 
@@ -132,6 +177,37 @@ void ota_download(const std::vector<String> &urls)
   while (wanted) vTaskDelay(pdMS_TO_TICKS(100));  // keep Wi-Fi quiet until the write ends (restart or failure)
 }
 
+// The BLE / USB line task: one `F <offset> <base64>` chunk. Out of order (a window lost in a reconnect) → ack the
+// offset expected, and the relay resends from there.
+void ota_chunk(const String &body, LinkKind via)
+{
+  if (!wanted || !ble_mode || image_ready || via != ble_via) return;
+  int sp = body.indexOf(' ');
+  if (sp <= 0) return;
+  uint32_t at = strtoul(body.c_str(), nullptr, 10);
+  last_chunk_at = millis();
+  link_seen(via);  // the relay pauses its state lines meanwhile: the chunks are what keeps the link alive
+  if (at != received) {
+    static uint32_t nacked = 0;
+    if (millis() - nacked > 300) nacked = millis(), ble_ack();
+    return;
+  }
+  size_t n = 0;
+  int rc = mbedtls_base64_decode(image + received, offer_size - received, &n, (const unsigned char *)body.c_str() + sp + 1,
+                                 body.length() - sp - 1);
+  if (rc != 0) return ble_ack();  // a damaged chunk: ask for it again
+  uint32_t before = received;
+  received += n;
+  progress = max(1, (int)(50LL * received / offer_size));
+  if (received >= offer_size) {
+    ble_ack();
+    written = 0;
+    image_ready = true;  // the LVGL task writes it from here, as after a Wi-Fi download
+  } else if (received / BLE_WINDOW != before / BLE_WINDOW) {
+    ble_ack();
+  }
+}
+
 // LVGL task: one step of the flash write; the last step checks the MD5 and restarts.
 static void write_step()
 {
@@ -171,7 +247,7 @@ String ota_take_result()
 // LVGL task: the progress screen while it runs; marks a new image valid once a link has lasted 30 s.
 void ota_tick(uint32_t now)
 {
-  if (wanted && !ble_freed) {
+  if (wanted && !ble_freed && !ble_mode) {
     ble_release();
     ble_freed = true;
   }
@@ -195,7 +271,9 @@ void ota_tick(uint32_t now)
       }
     }
   }
-  if (wanted && progress == 0 && now - offered_at > JOIN_WITHIN_MS) finish("L ota failed: no Wi-Fi join in 60 s · " + wifi_join_state());
+  if (wanted && ble_mode && !image_ready && now - last_chunk_at > BLE_STALL_MS)
+    finish("L ota failed: ble stalled at " + String((uint32_t)received) + " of " + String(offer_size) + " bytes");
+  if (wanted && !ble_mode && progress == 0 && now - offered_at > JOIN_WITHIN_MS) finish("L ota failed: no Wi-Fi join in 60 s · " + wifi_join_state());
   if (image_ready) write_step();
   if (!layer) return;
   int p = progress;
@@ -210,7 +288,7 @@ void ota_tick(uint32_t now)
   lv_arc_set_value(arc, p);
   set_text(label, p == 0 ? "…" : String(p) + "%");
   // The phase, so the number reads as something (wayfinding): fetching (0–50) is safe to lose, writing is not.
-  set_text(hint, p < 50 ? L("downloading over Wi-Fi", "завантаження по Wi-Fi") : L("writing · do not switch off", "запис · не вимикай"));
+  set_text(hint, p < 50 ? (ble_mode ? L("receiving over Bluetooth", "отримання по Bluetooth") : L("downloading over Wi-Fi", "завантаження по Wi-Fi")) : L("writing · do not switch off", "запис · не вимикай"));
 }
 
 void ota_create()

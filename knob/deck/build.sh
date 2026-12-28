@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds knob/deck. NimBLE keeps its memory in PSRAM (internal RAM is short with LVGL + BLE).
-# Usage: knob/deck/build.sh [upload [port] | ota]
+# Usage: knob/deck/build.sh [upload [port] | ota [--ble]]
 set -euo pipefail
 cd "$(dirname "$0")"
 FQBN='esp32:esp32:esp32s3:CDCOnBoot=cdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB'
@@ -33,13 +33,17 @@ if [ "${1:-}" = ota ]; then
   NEW=${SHA:0:8}
   LOG="$HOME/Library/Logs/knob-relay.log"
   FROM=$(wc -l < "$LOG")
-  printf '{"size": %s, "md5": "%s", "at": %s}\n' "$SIZE" "$MD5" "$(date +%s)" > "$FW/offer.json"
-  echo "ota: staged $SIZE bytes (fw $NEW), waiting for the knob…"
-  for _ in $(seq 1 75); do
+  # --ble: the relay sends the image itself over Bluetooth (.work/plans/knob-ble-ota.md) — no Wi-Fi, ~2–3 min.
+  VIA="" WAIT=75
+  if [ "${2:-}" = --ble ]; then VIA=', "via": "ble"' WAIT=240; fi
+  printf '{"size": %s, "md5": "%s", "at": %s%s}\n' "$SIZE" "$MD5" "$(date +%s)" "$VIA" > "$FW/offer.json"
+  echo "ota: staged $SIZE bytes (fw $NEW)${VIA:+ for Bluetooth}, waiting for the knob…"
+  for _ in $(seq 1 "$WAIT"); do
     sleep 2
     NEWS=$(tail -n +$((FROM + 1)) "$LOG")
     if echo "$NEWS" | grep -q "L crash: "; then echo "$NEWS" | grep "L crash: " | tail -1 | sed 's/.*│ L /ota: the knob /'; exit 1; fi
     if echo "$NEWS" | grep -qE "ota (refused|failed)"; then echo "$NEWS" | grep -E "ota (refused|failed)" | tail -1 | sed 's/.*│ L /ota: /'; exit 1; fi
+    if echo "$NEWS" | grep -q "ota: ble transfer given up"; then echo "$NEWS" | grep "ota: ble transfer given up" | tail -1 | sed 's/^[0-9:]* //'; exit 1; fi
     # Success is a clean restart into the build (ESP.restart → "software restart"); a crash boot also says "fw …".
     # A failed OTA restarts too (to bring BLE back) and tells its failure right after the boot line: wait for it, so
     # re-offering the running build does not read as a success.
@@ -50,7 +54,7 @@ if [ "${1:-}" = ota ]; then
       echo "ota: the knob runs fw $NEW ($(echo "$NEWS" | grep -o "fw $NEW [a-z0-9]*" | tail -1 | cut -d' ' -f3))"; exit 0
     fi
   done
-  echo "ota: no answer in 150 s — check the relay log ($LOG)"
+  echo "ota: no answer in $((WAIT * 2)) s — check the relay log ($LOG)"
   exit 1
 fi
 if [ "${1:-}" = upload ]; then
