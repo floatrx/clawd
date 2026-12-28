@@ -18,8 +18,9 @@ enum Lifecycle {
             FileHandle.standardError.write("another Clawd hub is running — leaving\n".data(using: .utf8)!)
             exit(0)
         }
-        Supervisor.shared.start(paused: Set(Pauses.shared.paused.keys))
+        // Ports first, children second: the relay asks 7352 a second after it starts (a refused poll at 22:20:58).
         BridgeFront.shared.startIfConfigured()
+        Supervisor.shared.start(paused: Set(Pauses.shared.paused.keys))
 
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Supervisor.shared.stopAll() }

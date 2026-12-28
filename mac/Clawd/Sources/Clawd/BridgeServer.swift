@@ -20,7 +20,7 @@ final class BridgeFront {
     nonisolated static let localPort = 7352
     nonisolated static let luaLocalPort = 17352
 
-    private static let configURL = FileManager.default.homeDirectoryForCurrentUser
+    nonisolated private static let configURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".config/orca-deck/bridge.json")
 
     private var servers: [Task<Void, Never>] = []
@@ -62,6 +62,7 @@ final class BridgeFront {
             configuration: .init(address: .hostname(lan ? "::" : "127.0.0.1", port: Self.publicPort), serverName: "clawd-hub")
         )
         servers.append(run(remote, "remote :\(Self.publicPort)"))
+        Task { await BridgeState.shared.start() }  // the Swift state, for the routes flagged swift
         // 7352 is localhost only — it serves the Wi-Fi passwords to the relay — on both loopback addresses, as Lua did
         // ("localhost": the relay asks localhost, which may resolve to ::1 first). Never "::" here.
         for host in ["127.0.0.1", "::1"] {
@@ -108,7 +109,7 @@ final class BridgeFront {
 
     // MARK: bridge.json
 
-    static func config() -> [String: Any] {
+    nonisolated static func config() -> [String: Any] {
         guard let data = try? Data(contentsOf: configURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return json
@@ -152,6 +153,20 @@ struct LuaProxy: HTTPResponder {
 
     func respond(to request: Request, context: PeerContext) async throws -> Response {
         let body = try await request.body.collect(upTo: Self.maxBody)
+        let path = request.uri.path
+        if RouteFlags.shared.isSwift(path) {  // ported to Swift (step 4 on): answered here, never seen by Lua
+            var headers: [String: String] = [:]
+            for field in request.headers { headers[field.name.rawName] = field.value }
+            var peer = context.remoteAddress?.ipAddress ?? "?"
+            if peer.hasPrefix("::ffff:") { peer.removeFirst(7) }
+            let reply = await SwiftRoutes.handle(method: request.method.rawValue, path: path, target: request.uri.string,
+                                                 query: Dictionary(request.uri.queryParameters.map { (String($0.key), String($0.value)) },
+                                                                   uniquingKeysWith: { first, _ in first }),
+                                                 headers: headers, body: Data(buffer: body), peer: peer)
+            var fields = HTTPFields()
+            for (name, value) in reply.headers { if let n = HTTPField.Name(name) { fields.append(HTTPField(name: n, value: value)) } }
+            return Response(status: .init(code: reply.status), headers: fields, body: .init(byteBuffer: ByteBuffer(bytes: reply.body)))
+        }
         var upstream = HTTPClientRequest(url: "http://127.0.0.1:\(port)\(request.uri.string)")
         upstream.method = HTTPMethod(rawValue: request.method.rawValue)
         for field in request.headers where !Self.skipped.contains(field.name.canonicalName) {

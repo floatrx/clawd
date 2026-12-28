@@ -145,6 +145,11 @@ final class Pauses {
         case ("resume", _): if let service { await resume(service) }
         case ("restart", _): if let service { await restart(service) }
         case ("renew-now", _): Supervisor.shared.runNow("renew", extra: ["--force"])
+        case ("route", _):
+            if let path = command.target.split(separator: " ").first, let value = command.target.split(separator: " ").last {
+                RouteFlags.shared.set(String(path), String(value))
+                FileHandle.standardError.write("route \(path) → \(value)\n".data(using: .utf8)!)
+            }
         case ("front", "on"): await BridgeFront.shared.turnOn()
         case ("front", "off"): await BridgeFront.shared.turnOff()
         case ("adopt", _), ("release", _):
