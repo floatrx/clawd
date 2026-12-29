@@ -163,19 +163,11 @@ actor CommandCenter {
         return nil
     }
 
-    /// stay_awake: hs.caffeinate.set("systemIdle", on) = an IOPM assertion against idle system sleep. The first time Swift
-    /// takes it, the Lua bridge is told "off" too, so a hold it took before the move does not linger.
+    /// stay_awake: hs.caffeinate.set("systemIdle", on) = an IOPM assertion against idle system sleep.
     @MainActor private static var assertion: IOPMAssertionID = 0
-    @MainActor private static var toldLua = false
 
     @MainActor
     private static func stayAwake(_ on: Bool) async {
-        if !toldLua {
-            toldLua = true
-            let token = BridgeFront.config()["token"] as? String ?? ""
-            _ = await LuaCommand.forward(headers: ["Authorization": "Bearer " + token, "Content-Type": "application/json"],
-                                         body: Data(#"{"cmd":"stay_awake","on":false}"#.utf8))
-        }
         if on, assertion == 0 {
             IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                                         IOPMAssertionLevel(kIOPMAssertionLevelOn), "Clawd: the knob keeps the Mac awake" as CFString,
@@ -396,7 +388,8 @@ actor CommandCenter {
     private func failed(_ id: String) { fetching.remove(id); failedAt[id] = Date() }
 }
 
-/// Forwards a command Swift does not run yet to the Lua bridge's /api/cmd, unchanged (its auth runs there again).
+/// Forwards a command to the Lua bridge's /api/cmd, unchanged (its auth runs there again). Used only while a Lua
+/// bridge listens on 17352 (the rollback): CommandCenter answers everything itself otherwise.
 enum LuaCommand {
     static func forward(headers: [String: String], body: Data) async -> SwiftRoutes.Reply {
         var request = HTTPClientRequest(url: "http://127.0.0.1:\(BridgeFront.luaLocalPort)/api/cmd")

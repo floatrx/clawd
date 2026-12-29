@@ -88,7 +88,7 @@ final class BridgeFront {
             let local = Application(
                 responder: LuaProxy(port: Self.luaLocalPort),
                 // The state message is ~30 KB; the 16 KB default frame limit closed the pipe silently on the first one.
-                server: .http1WebSocketUpgrade(configuration: .init(maxFrameSize: WebSocketPipe.maxMessage)) { request, _, logger in
+                server: .http1WebSocketUpgrade(configuration: .init(ws: .init(maxFrameSize: WebSocketPipe.maxMessage))) { request, _, logger in
                     guard request.path == "/ws" || request.path?.hasPrefix("/ws?") == true else { return .dontUpgrade }
                     if RouteFlags.shared.isSwift("/ws") {  // step 8.8: the hub's own WebSocket
                         return .upgrade([:]) { inbound, outbound, _ in try await WebSocketHub.serve(inbound, outbound) }
